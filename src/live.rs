@@ -20,11 +20,19 @@ impl Observation {
         Ok(Self{session,tick,body:Body{p:Point{x:num(3)?,y:num(4)?},vy:num(5)?,grounded}})
     }
 }
-pub struct Feed {socket:UdpSocket,last:Option<Observation>}
+pub struct Feed {socket:UdpSocket,last:Option<Observation>,hash:Option<u64>}
 impl Feed {
     pub fn bind()->std::io::Result<Self>{
+        Self::bind_with_hash(None)
+    }
+    pub fn bind_with_hash(hash:Option<u64>)->std::io::Result<Self>{
         let socket=UdpSocket::bind("127.0.0.1:39771")?;
-        socket.set_nonblocking(true)?;Ok(Self{socket,last:None})
+        socket.set_nonblocking(true)?;Ok(Self{socket,last:None,hash})
+    }
+    pub fn publish(&self,f:&Forecast,partial:bool){
+        if let Some(hash)=self.hash{
+            let _=self.socket.send_to(&crate::bridge::traces(hash,f,partial),("127.0.0.1",crate::bridge::PORT));
+        }
     }
     pub fn poll(&mut self)->Option<Observation>{
         let mut buf=[0u8;256];let mut newest=None;
@@ -32,7 +40,7 @@ impl Feed {
         for _ in 0..128 {
             match self.socket.recv(&mut buf){
                 Ok(n)=>{if n==buf.len(){continue;}
-                    if let Ok(o)=std::str::from_utf8(&buf[..n]).map_err(|_|()).and_then(|s|Observation::parse(s).map_err(|_|())) {
+                    if let Ok(o)=std::str::from_utf8(&buf[..n]).map_err(|_|()).and_then(|s|match self.hash{Some(hash)=>crate::bridge::observation(s,hash),None=>Observation::parse(s)}.map_err(|_|())) {
                         if self.last.is_none_or(|p|o.session>p.session||(o.session==p.session&&o.tick>p.tick)){self.last=Some(o);newest=Some(o);}
                     }
                 }

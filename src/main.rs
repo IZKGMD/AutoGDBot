@@ -61,13 +61,30 @@ impl App {
         self.reset();
         match Feed::bind(){Ok(feed)=>{self.feed=Some(feed);self.predictor=Some(Predictor::new(self.level.clone()));self.message="Listening for local AGD1 telemetry on UDP 39771".into();},Err(e)=>self.message=e.to_string()}
     }
+    fn connect_geode(&mut self){
+        match gdlvl_solver::bridge::load_export(){
+            Ok((l,hash))=>{
+                self.level=Arc::new(l);self.name="Geode exported level".into();self.params.half=15.;self.reset();
+                match Feed::bind_with_hash(Some(hash)){
+                    Ok(feed)=>{self.feed=Some(feed);self.predictor=Some(Predictor::new(self.level.clone()));self.message="Geode bridge: waiting for matching practice-mode telemetry".into();}
+                    Err(e)=>self.message=e.to_string(),
+                }
+            }
+            Err(e)=>self.message=format!("Geode level export: {e}"),
+        }
+    }
     fn update_live(&mut self) {
         if let Some(o)=self.feed.as_mut().and_then(Feed::poll){
             if self.observation.is_some_and(|(old,_)|old.session!=o.session){self.forecast=None;self.submitted=None;}
             self.observation=Some((o,Instant::now()));
         }
         let Some(p)=&self.predictor else{return;};
-        if let Some(f)=p.poll(){self.forecast=Some(f);}
+        if let Some(f)=p.poll(){
+            if self.observation.is_some_and(|(o,at)|o.session==f.anchor.session&&o.tick.saturating_sub(f.anchor.tick)<=60&&at.elapsed()<Duration::from_millis(500)){
+                if let Some(feed)=&self.feed{feed.publish(&f,self.level.incomplete());}
+            }
+            self.forecast=Some(f);
+        }
         // Rate-limit re-anchors to 10 Hz; render at independent UI cadence.
         if let Some((o,received))=self.observation {
             if received.elapsed()<Duration::from_millis(500)&&self.live_at.elapsed()>=Duration::from_millis(100)&&self.submitted!=Some((o.session,o.tick)){
@@ -100,7 +117,7 @@ impl eframe::App for App {
         }
         if self.replaying {self.replay_tick=(self.replay_tick+dt*HZ as f32).min(self.full.len().saturating_sub(1) as f32);if self.replay_tick>=self.full.len().saturating_sub(1) as f32 {self.replaying=false;}}
         egui::TopBottomPanel::top("top").show(ctx,|ui| {
-            ui.horizontal(|ui|{ui.heading("GDLVL / TRACE LAB");ui.label("v0.4  ·  closed-loop bot");ui.separator();ui.label(&self.name);});
+            ui.horizontal(|ui|{ui.heading("GDLVL / TRACE LAB");ui.label("v0.5  ·  Geode bridge");ui.separator();ui.label(&self.name);});
         });
         egui::SidePanel::left("controls").resizable(true).default_width(290.).show(ctx,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|{
@@ -119,6 +136,8 @@ impl eframe::App for App {
                 }
                 ui.separator();
                 ui.heading("Live Forecast (experimental)");
+                if ui.button("Connect Geode / load exported level").clicked(){self.connect_geode();}
+                ui.label("GD 2.2091 / Geode 6, practice mode, approximate Cube traces.");
                 if ui.button(if self.feed.is_some(){"Stop live feed"}else{"Listen on localhost :39771"}).clicked(){self.toggle_live();}
                 ui.add(egui::Slider::new(&mut self.horizon,60..=1200).text("lookahead ticks"));
                 if let Some((o,at))=self.observation {

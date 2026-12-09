@@ -3,6 +3,7 @@ use rayon::prelude::*;
 pub mod worker;
 pub mod live;
 pub mod bot;
+pub mod bridge;
 use base64::{engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD, STANDARD, STANDARD_NO_PAD}, Engine};
 
 pub const HZ: u32 = 240;
@@ -84,6 +85,12 @@ impl Level {
         let lo=self.objects.partition_point(|o|o.p.x<x1-self.max_radius);
         let hi=self.objects.partition_point(|o|o.p.x<=x2+self.max_radius);
         &self.objects[lo..hi]
+    }
+    /// GD world coordinates use a floor at y=90; our model uses y=0.
+    pub fn from_game_string(raw:&str)->Result<Self,String>{
+        let mut l=Self::parse(raw)?;
+        for o in &mut l.objects{o.p.y-=90.;}
+        Ok(l)
     }
     pub fn demo()->Self { Self::parse(include_str!("../examples/demo.txt")).unwrap() }
     pub fn incomplete(&self)->bool { !self.unknown.is_empty() || !self.warnings.is_empty() }
