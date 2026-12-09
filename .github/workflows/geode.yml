@@ -1,4 +1,4 @@
-name: Geode bridge
+name: Native AutoGDBot
 on:
   push:
     branches: [main]
@@ -6,11 +6,17 @@ on:
 permissions:
   contents: read
 jobs:
+  core-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++20 -O2 -Wall -Wextra -pedantic tests/solver.cpp -o solver-tests && ./solver-tests
   windows:
+    needs: core-tests
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build Geode package
+      - name: Build native mod
         id: build
         uses: geode-sdk/build-geode-mod@main
         with:
@@ -20,6 +26,6 @@ jobs:
           bindings-ref: d14587bf6c08b9114b5605ec6a3c42cc16b02de6
       - uses: actions/upload-artifact@v4
         with:
-          name: AutoGDBot-Geode-Windows
+          name: AutoGDBot-Native-Windows
           path: ${{ steps.build.outputs.build-output }}/*.geode
           if-no-files-found: error

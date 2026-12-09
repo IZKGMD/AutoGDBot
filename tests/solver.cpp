@@ -1,0 +1,19 @@
+#include "../geode/src/solver.hpp"
+#include <cassert>
+#include <iostream>
+int main(){
+    using namespace agd;
+    Physics p;Body b;
+    World empty;Body next;
+    assert(step(empty,p,b,false,next));assert(next.ground&&next.p.y==105.f);
+    assert(step(empty,p,b,true,next));assert(!next.ground&&next.p.y>105.f);
+    World w;w.boxes.push_back({145,90,160,120,true});
+    auto f=solve(w,p,b,7,0,180,512,10000);
+    assert(f.depth==180&&!f.paths.empty());
+    auto& path=f.paths.front();assert(path.states.size()==181&&path.inputs.size()==180);
+    for(size_t i=0;i<path.inputs.size();++i){assert(step(w,p,path.states[i],path.inputs[i],next));assert(compatible(next,path.states[i+1]));}
+    World wall;wall.boxes.push_back({40,90,60,1000,true});
+    auto blocked=solve(wall,p,b,1,0,120,128,10000);assert(blocked.depth<120);
+    std::atomic<uint64_t> gen{2};auto canceled=solve(empty,p,b,1,0,100,64,1000,&gen,1);assert(canceled.depth==0);
+    std::cout<<"Native solver tests passed\n";
+}

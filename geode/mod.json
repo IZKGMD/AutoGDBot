@@ -4,17 +4,17 @@
     "win": "2.2091"
   },
   "id": "izkgmd.autogdbot-bridge",
-  "name": "AutoGDBot Trace Bridge",
-  "version": "v0.5.0",
+  "name": "AutoGDBot Native",
+  "version": "v0.6.0",
   "developer": "IZKGMD",
-  "description": "Read-only practice-mode telemetry and approximate Rust forecast traces.",
+  "description": "Native in-game practice-mode C++ solver and predictive traces.",
   "links": {
     "source": "https://github.com/IZKGMD/AutoGDBot"
   },
   "settings": {
     "enabled": {
       "type": "bool",
-      "name": "Enable practice trace bridge",
+      "name": "Show practice-mode predictions",
       "default": true
     }
   }
