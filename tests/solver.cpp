@@ -52,5 +52,20 @@ int main(){
         assert(std::abs(next.p.x-(495.931f+(i+1)*normalDx))<.001f);
         live=next;
     }
-    std::cout<<"Native solver tests passed (including measured Stereo Madness arc)\n";
+    // A landing on the final sliver of a platform is not reliable.
+    World platform;platform.boxes.push_back({100,90,130,150,false});
+    Body grazing{{143.f,166.f},-2.f,false};
+    assert(step(platform,p,grazing,false,next)==false || !next.ground);
+    Body centered{{115.f,166.f},-2.f,false};
+    assert(step(platform,p,centered,false,next));assert(next.ground&&next.p.y==165.f);
+    // Airborne alternative can recover when the first candidate has drifted.
+    Forecast alt;alt.session=9;alt.anchor=10;alt.depth=2;
+    Path invalid;invalid.states={{{0,105},0,true},{{1.3f,105},0,true}};invalid.inputs={0,0};
+    Path valid=invalid;valid.states[1]={{1.3f,115.f},1.f,false};
+    alt.paths={invalid,valid};
+    assert(action(alt,9,11,valid.states[1])==Action::Diverged);
+    assert(align_candidate(alt,9,11,valid.states[1]));
+    assert(action(alt,9,11,valid.states[1])==Action::Coast);
+    assert(!align_candidate(alt,9,11,valid.states[1],2));
+    std::cout<<"Native solver tests passed (including platform and recovery regressions)\n";
 }

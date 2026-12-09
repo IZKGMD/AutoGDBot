@@ -1,4 +1,4 @@
-# AutoGDBot Native v0.7.4 — Stereo Madness milestone 1
+# AutoGDBot Native v0.7.5 — Stereo Madness milestone 1
 
 Install one .geode on Windows GD 2.2091 / Geode 6. In the mod settings enable **Auto-jump (experimental TAS)**, then enter normal or practice mode. Default is trace-only. This stage targets the opening normal-speed cube section, NOT a completed Stereo Madness clear.
 
@@ -22,3 +22,6 @@ The 0.7.2 recording showed a collision at 1.90% and a late jump on attempt 2. v0
 
 ### Measured calibration (v0.7.4)
 User-provided CSV: two identical attempts, 391 samples each. Input at tick 382, x=495.931, first airborne sample tick 383. Raw 10.964 becomes delta-y 2.4669; each subsequent sample falls by 0.0486. All eight airborne samples have raw velocity times 0.225. Original prediction 2.795 on the first tick exceeded observed velocity by 0.3281 and triggered divergence immediately. New core regression checks all eight y and vy values. Diagnostic CSV now consistently records pre-input state; stable normal-speed dx is retained rather than re-estimated from rounded coordinate differences. Descending/landing/ship behavior still needs actual game samples.
+
+### Platform milestone (v0.7.5)
+The v0.7.4 video reaches 6.46% of Stereo Madness, four jumps, drift 0 at 6.00%, drift 1 at 6.29%. The forecast lands near the trailing edge of the second platform. A minimum 7-unit overlap at landing is a provisional conservative model change, not measured engine geometry. Invalid old plans are cleared before testing new ones; up to 16 candidate paths can be checked against the real player (only one displayed). Diagnostic CSV includes expected state and plan bounds. Tests cover a near-edge landing and alternative-route recovery; the real platform section still needs a game run.

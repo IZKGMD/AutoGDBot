@@ -16,9 +16,12 @@ struct Body {Point p; float vy=0; bool ground=true;};
 // Stereo Madness 1x calibration: two attempts, eight observed airborne ticks.
 // Engine raw velocity is converted to world delta with 0.225, not 0.25.
 constexpr float normalDx=1.29825044f, velocityScale=.225f;
-struct Physics {float dx=normalDx, gravity=.216f*velocityScale, jump=11.180f*velocityScale, half=15.f, floor=90.f;float approachMargin=10.f, exitMargin=1.f, verticalMargin=2.f;};
+struct Physics {float dx=normalDx, gravity=.216f*velocityScale, jump=11.180f*velocityScale, half=15.f, floor=90.f;float approachMargin=10.f, exitMargin=1.f, verticalMargin=2.f, supportOverlap=7.f;};
 struct Path {std::vector<Body> states;std::vector<uint8_t> inputs;};
 struct Forecast {uint64_t session=0;uint32_t anchor=0;bool partial=false;unsigned depth=0,checked=0;std::vector<Path> paths;};
+inline float overlap(float x,float half,const Box& b){
+    return std::max(0.f,std::min(x+half,b.r)-std::max(x-half,b.l));
+}
 inline bool step(const World& world, Physics ph, Body old, bool jump, Body& next){
     next=old;
     if(jump&&old.ground)next.vy=ph.jump;
@@ -32,7 +35,10 @@ inline bool step(const World& world, Physics ph, Body old, bool jump, Body& next
             float fall=old.p.y-next.p.y;
             float a=fall>0?std::clamp((old.p.y-ph.half-b.t)/fall,0.f,1.f):0.f;
             float x=old.p.x+(next.p.x-old.p.x)*a;
-            if(x+ph.half>b.l&&x-ph.half<b.r&&next.p.x+ph.half>b.l&&next.p.x-ph.half<b.r)floor=std::max(floor,b.t);
+            // Require actual support, not a one-pixel grazing landing that the
+            // real engine may reject. The solver must find an earlier landing.
+            if(overlap(x,ph.half,b)>=ph.supportOverlap&&overlap(next.p.x,ph.half,b)>=ph.supportOverlap)
+                floor=std::max(floor,b.t);
         }
         if(next.p.y-ph.half<=floor){next.p.y=floor+ph.half;next.vy=0;next.ground=true;}
     }
@@ -87,7 +93,7 @@ inline Forecast solve(const World& world,Physics ph,Body start,uint64_t session,
         }
         current.swap(next);++f.depth;
     }
-    for(unsigned i=0;i<current.size()&&f.paths.size()<8;i+=std::max(1u,static_cast<unsigned>(current.size()/8))){
+    for(unsigned i=0;i<current.size()&&f.paths.size()<16;i+=std::max(1u,static_cast<unsigned>(current.size()/16))){
         Path path;unsigned id=current[i];
         while(id){const auto& n=arena[id];path.states.push_back(n.body);path.inputs.push_back(n.jump);id=n.parent;}
         path.states.push_back(start);std::reverse(path.states.begin(),path.states.end());std::reverse(path.inputs.begin(),path.inputs.end());f.paths.push_back(std::move(path));
@@ -96,14 +102,30 @@ inline Forecast solve(const World& world,Physics ph,Body start,uint64_t session,
 }
 // A candidate is executable only at the actual observed tick and state.
 enum class Action { Wait, Coast, Jump, Diverged };
-inline Action action(const Forecast& f,uint64_t session,uint32_t tick,const Body& b){
-    if(f.session!=session||tick<f.anchor||f.paths.empty())return Action::Wait;
-    const auto& p=f.paths.front();const size_t i=tick-f.anchor;
+inline Action path_action(const Forecast& f,const Path& p,uint64_t session,uint32_t tick,const Body& b){
+    if(f.session!=session||tick<f.anchor)return Action::Wait;
+    const size_t i=tick-f.anchor;
     if(i>=p.inputs.size()||i>=p.states.size())return Action::Wait;
     const auto& a=p.states[i];
     if(std::abs(a.p.x-b.p.x)>1.5f||std::abs(a.p.y-b.p.y)>2.f||std::abs(a.vy-b.vy)>.25f||a.ground!=b.ground)return Action::Diverged;
     if(p.inputs[i]&&!b.ground)return Action::Diverged;
     return p.inputs[i]?Action::Jump:Action::Coast;
+}
+inline Action action(const Forecast& f,uint64_t session,uint32_t tick,const Body& b){
+    if(f.paths.empty())return Action::Wait;
+    return path_action(f,f.paths.front(),session,tick,b);
+}
+// The displayed first candidate is not the only possible compatible route.
+inline bool align_candidate(Forecast& f,uint64_t session,uint32_t tick,const Body& b,unsigned minimumRemaining=1){
+    if(f.session!=session||tick<f.anchor||tick-f.anchor>=f.depth||f.depth-(tick-f.anchor)<minimumRemaining)return false;
+    for(size_t i=0;i<f.paths.size();++i){
+        auto a=path_action(f,f.paths[i],session,tick,b);
+        if(a==Action::Coast||a==Action::Jump){
+            if(i)std::swap(f.paths[0],f.paths[i]);
+            return true;
+        }
+    }
+    return false;
 }
 // Preserve an imminent committed jump across rolling re-plans. Otherwise a
 // succession of equally valid forecasts can move the jump one tick later forever.

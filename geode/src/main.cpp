@@ -94,14 +94,24 @@ void sample(GJBaseGameLayer* l,float dt){
     session.observed={{x,y},grounded?0.f:rawVy*agd::velocityScale,grounded};
     session.lastX=x;session.lastY=y;session.previous=true;
     if(!session.worker)session.worker=std::make_unique<Worker>();
+    // Invalidate an incompatible old plan BEFORE considering the new result.
+    // Previously a longer, divergent plan could reject a usable shorter one.
+    if(session.plan){
+        auto a=agd::action(*session.plan,session.id,session.tick,session.observed);
+        if(a==agd::Action::Diverged||a==agd::Action::Wait){
+            if(a==agd::Action::Diverged)++session.divergences;
+            session.plan.reset();
+        }
+    }
     if(auto f=session.worker->poll();f&&f->session==session.id){
-        auto action=agd::action(*f,session.id,session.tick,session.observed);
-        if((action==agd::Action::Coast||action==agd::Action::Jump)&&f->depth>=24){
+        if(agd::align_candidate(*f,session.id,session.tick,session.observed,12)){
             if(!session.plan||agd::replace_plan(*session.plan,*f,session.tick,session.observed.ground))
                 session.plan=*f;
         }
         session.forecast=std::move(f);
     }
+    if(!session.plan&&session.forecast&&agd::align_candidate(*session.forecast,session.id,session.tick,session.observed,12))
+        session.plan=*session.forecast;
     const bool drive=Mod::get()->getSettingValue<bool>("autoplay");
     auto action=session.plan?agd::action(*session.plan,session.id,session.tick,session.observed):agd::Action::Wait;
     if(action==agd::Action::Diverged||action==agd::Action::Wait){if(action==agd::Action::Diverged)++session.divergences;session.plan.reset();}
@@ -109,7 +119,7 @@ void sample(GJBaseGameLayer* l,float dt){
     // One-tick pulse, always release on next tick. No action without an aligned plan.
     if(session.held)releaseBotButton(l);
     if(jump){l->handleButton(true,1,true);session.held=true;++session.jumps;}
-    if(session.tick%12==0||(!session.plan&&session.tick-session.lastRequest>=6)){
+    if(session.tick%12==0){
         session.lastRequest=session.tick;
         auto world=collect(l,x,session.dx);session.partial=world.partial;
         agd::Physics ph;ph.dx=session.dx;
@@ -118,10 +128,19 @@ void sample(GJBaseGameLayer* l,float dt){
     if(Mod::get()->getSettingValue<bool>("diagnostics")&&session.tick<72000){
         if(!session.telemetry.is_open()){
             session.telemetry.open(std::filesystem::temp_directory_path()/"autogdbot-stereo-trace.csv",std::ios::trunc);
-            if(session.telemetry)session.telemetry<<"session,tick,dt,x,y,raw_vy,delta_y,ground,jump,decision,divergences\n";
+            if(session.telemetry)session.telemetry<<"session,tick,dt,x,y,raw_vy,delta_y,ground,jump,decision,divergences,plan_anchor,plan_depth,expected_x,expected_y,expected_vy,expected_ground\n";
         }
         if(session.telemetry){
-            session.telemetry<<session.id<<','<<session.tick<<','<<dt<<','<<x<<','<<y<<','<<rawVy<<','<<measuredDy<<','<<grounded<<','<<jump<<','<<static_cast<int>(action)<<','<<session.divergences<<'\n';
+            session.telemetry<<session.id<<','<<session.tick<<','<<dt<<','<<x<<','<<y<<','<<rawVy<<','<<measuredDy<<','<<grounded<<','<<jump<<','<<static_cast<int>(action)<<','<<session.divergences;
+            if(session.plan&&session.tick>=session.plan->anchor&&!session.plan->paths.empty()){
+                const auto& path=session.plan->paths.front().states;
+                size_t index=session.tick-session.plan->anchor;
+                if(index<path.size()){
+                    const auto& expected=path[index];
+                    session.telemetry<<','<<session.plan->anchor<<','<<session.plan->depth<<','<<expected.p.x<<','<<expected.p.y<<','<<expected.vy<<','<<expected.ground;
+                }else session.telemetry<<",,,,,,";
+            }else session.telemetry<<",,,,,,";
+            session.telemetry<<'\n';
             if(session.tick%60==0||jump||action==agd::Action::Diverged)session.telemetry.flush();
         }
     }
@@ -142,7 +161,7 @@ void render(GJBaseGameLayer* l){
     if(!active(l)){label->setString(p->m_isDead?"AutoGDBot | collision":"AutoGDBot | unsupported mode");return;}
     if(!session.plan&&(!session.forecast||session.forecast->session!=session.id||session.tick-session.forecast->anchor>72)){label->setString("AutoGDBot | calculating...");return;}
     const auto& f=session.plan?*session.plan:*session.forecast;char text[200];
-    std::snprintf(text,sizeof(text),"AGD v0.7.4 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
+    std::snprintf(text,sizeof(text),"AGD v0.7.5 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
     label->setString(text);
     if(!node){node=CCDrawNode::create();parent->addChild(node,1000,traceTag);}
     for(size_t j=0;j<std::min<size_t>(1,f.paths.size());++j){
