@@ -1,4 +1,6 @@
-use std::{collections::{BTreeMap, HashSet, VecDeque}, io::Read, rc::Rc};
+use std::{collections::{BTreeMap, HashSet, VecDeque}, io::Read, sync::Arc};
+use rayon::prelude::*;
+pub mod worker;
 use base64::{engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD, STANDARD, STANDARD_NO_PAD}, Engine};
 
 pub const HZ: u32 = 240;
@@ -112,7 +114,12 @@ pub fn step(level:&Level,ph:Physics,old:Body,jump:bool)->Result<Body,Point> {
     if vy<=0. {
         for o in nearby.iter().filter(|o|o.kind==Kind::Block) {
             let r=15.*o.scale; let top=o.p.y+r;
-            if (p.x-o.p.x).abs()<r+h && old.p.y-h>=top-0.01 && p.y-h<=top { floor=floor.max(top); }
+            if old.p.y-h>=top-0.01 && p.y-h<=top {
+                let fall=old.p.y-p.y;
+                let t=if fall>0. {((old.p.y-h-top)/fall).clamp(0.,1.)} else {0.};
+                let cross_x=old.p.x+(p.x-old.p.x)*t;
+                if (cross_x-o.p.x).abs()<r+h && (p.x-o.p.x).abs()<r+h {floor=floor.max(top);}
+            }
         }
         if p.y-h<=floor { b.p.y=floor+h;b.vy=0.;b.grounded=true; }
     }
@@ -127,7 +134,7 @@ pub fn step(level:&Level,ph:Physics,old:Body,jump:bool)->Result<Body,Point> {
     Ok(b)
 }
 #[derive(Clone)]
-pub struct Candidate { pub body:Body, pub jumps:Rc<Vec<u32>>, pub trail:VecDeque<Point> }
+pub struct Candidate { pub body:Body, pub jumps:Arc<Vec<u32>>, pub trail:VecDeque<Point> }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Status { Searching, Found, Exhausted, Limit }
 pub struct Solver {
@@ -137,22 +144,38 @@ pub struct Solver {
 impl Solver {
     pub fn new(physics:Physics,width:usize)->Self {
         let b=Body::start(physics);
-        Self{tick:0,checked:0,crashes:0,pruned:0,frontier:vec![Candidate{body:b,jumps:Rc::new(vec![]),trail:VecDeque::from([b.p])}],dead:VecDeque::new(),status:Status::Searching,width:width.max(1),physics,solution:None}
+        Self{tick:0,checked:0,crashes:0,pruned:0,frontier:vec![Candidate{body:b,jumps:Arc::new(vec![]),trail:VecDeque::from([b.p])}],dead:VecDeque::new(),status:Status::Searching,width:width.max(1),physics,solution:None}
     }
     pub fn advance(&mut self,level:&Level) {
         if self.status!=Status::Searching {return;}
         if self.tick>=MAX_TICKS {self.status=Status::Limit;return;}
-        let mut next=Vec::new();
-        let mut old=std::mem::take(&mut self.frontier);
-        for c in old.drain(..) {
+        let old=std::mem::take(&mut self.frontier);
+        let tick=self.tick;
+        let physics=self.physics;
+        // Indexed parallel collection preserves candidate ordering across worker counts.
+        let evaluate=|c:Candidate| {
             let branch=c.body.grounded.then(||c.clone());
+            let mut outcomes=Vec::with_capacity(if branch.is_some(){2}else{1});
             for (mut c,jump) in std::iter::once((c,false)).chain(branch.into_iter().map(|c|(c,true))) {
-                self.checked+=1;
-                if jump {Rc::make_mut(&mut c.jumps).push(self.tick);}
-                match step(level,self.physics,c.body,jump) {
-                    Ok(b)=>{ c.body=b;push(&mut c.trail,b.p);next.push(c); }
-                    Err(p)=>{ self.crashes+=1;push(&mut c.trail,p);if self.dead.len()>=48 {self.dead.pop_front();}self.dead.push_back(c.trail); }
+                if jump {Arc::make_mut(&mut c.jumps).push(tick);}
+                match step(level,physics,c.body,jump) {
+                    Ok(b)=>{c.body=b;push(&mut c.trail,b.p);outcomes.push(Ok(c));}
+                    Err(p)=>{push(&mut c.trail,p);outcomes.push(Err(c.trail));}
                 }
+            }
+            outcomes
+        };
+        let outcomes:Vec<_>=if old.len()>=256 {
+            old.into_par_iter().with_min_len(64).map(evaluate).collect()
+        } else {
+            old.into_iter().map(evaluate).collect()
+        };
+        let mut next=Vec::new();
+        for outcome in outcomes.into_iter().flatten() {
+            self.checked+=1;
+            match outcome {
+                Ok(c)=>next.push(c),
+                Err(trail)=>{self.crashes+=1;if self.dead.len()>=48 {self.dead.pop_front();}self.dead.push_back(trail);}
             }
         }
         self.tick+=1;
@@ -171,6 +194,9 @@ impl Solver {
 }
 fn push(t:&mut VecDeque<Point>,p:Point) { if t.len()>=TRAIL {t.pop_front();} t.push_back(p); }
 pub fn replay(level:&Level,ph:Physics,jumps:&[u32],ticks:u32)->Result<Vec<Point>,String> {
+    if ticks>MAX_TICKS || jumps.last().is_some_and(|&j|j>=ticks) || jumps.windows(2).any(|w|w[0]>=w[1]) {
+        return Err("Replay inputs must be strictly increasing and within the simulated ticks".into());
+    }
     let mut b=Body::start(ph);let mut out=vec![b.p];let mut j=0;
     for tick in 0..ticks.min(MAX_TICKS) {
         let jump=jumps.get(j)==Some(&tick);if jump {j+=1;if !b.grounded {return Err(format!("Invalid jump at tick {tick}"));}}
@@ -187,5 +213,27 @@ mod tests {
     #[test] fn collision_and_jump() {let l=Level::parse("1,8,2,150,3,15;").unwrap();let ph=Physics::default();assert!(replay(&l,ph,&[],240).is_err());assert!(replay(&l,ph,&[65],240).is_ok());}
     #[test] fn solve_demo_replay() {let l=Level::demo();let mut s=Solver::new(Physics::default(),512);while s.status==Status::Searching {s.advance(&l);}assert_eq!(s.status,Status::Found);let p=replay(&l,s.physics,s.solution.as_ref().unwrap(),s.tick).unwrap();assert!(p.last().unwrap().x>=l.finish);}
     #[test] fn impossible_wall() {let raw=(0..12).map(|i|format!("1,1,2,150,3,{};",15+i*30)).collect::<String>();let l=Level::parse(&raw).unwrap();let mut s=Solver::new(Physics::default(),512);while s.status==Status::Searching {s.advance(&l);}assert_eq!(s.status,Status::Exhausted);}
+    #[test] fn replay_rejects_invalid_timing() {
+        let l=Level::demo();let p=Physics::default();
+        for jumps in [&[1,1][..],&[2,1][..],&[10][..]] {assert!(replay(&l,p,jumps,10).is_err());}
+    }
+    #[test] fn landing_at_crossing_not_at_end_of_tick() {
+        let l=Level::parse("1,1,2,100,3,15;").unwrap();
+        let p=Physics{speed:480.,gravity:2400.,jump:580.,half:12.};
+        let b=Body{p:Point{x:72.,y:42.1},vy:-100.,grounded:false};
+        assert!(step(&l,p,b,false).is_err());
+        let b=Body{p:Point{x:90.,y:42.1},vy:-100.,grounded:false};
+        let landed=step(&l,p,b,false).unwrap();
+        assert!(landed.grounded);assert_eq!(landed.p.y,42.);
+    }
+    #[test] fn parallel_search_deterministic() {
+        let l=Level::demo();
+        let run=|threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(||{
+            let mut s=Solver::new(Physics::default(),512);
+            while s.status==Status::Searching {s.advance(&l);}
+            (s.status,s.tick,s.checked,s.crashes,s.pruned,s.solution)
+        });
+        let single=run(1);assert_eq!(single.0,Status::Found);assert_eq!(single,run(4));
+    }
     #[test] fn gzip_import() {use std::io::Write;let mut e=flate2::write::GzEncoder::new(Vec::new(),flate2::Compression::default());e.write_all(b"1,8,2,150,3,15;").unwrap();let encoded=URL_SAFE_NO_PAD.encode(e.finish().unwrap());assert_eq!(Level::parse(&encoded).unwrap().objects[0].id,8);}
 }

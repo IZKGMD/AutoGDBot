@@ -1,10 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use std::{path::Path, time::{Duration,Instant}};
+use std::{path::Path, sync::Arc, time::{Duration,Instant}};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use gdlvl_solver::{Level,Kind,Physics,Point,Solver,Status,HZ,replay};
+use gdlvl_solver::{Level,Kind,Physics,Point,Status,HZ,worker::{Worker,Snapshot}};
 
 struct App {
-    level:Level, solver:Solver, params:Physics, beam:usize, running:bool,
+    level:Arc<Level>, solver:Snapshot, worker:Worker, params:Physics, beam:usize, running:bool,
     speed:usize, zoom:f32, follow:bool, camera:f32, cam_y:f32, show_dead:bool,
     source:String, path:String, message:String, name:String, full:Vec<Point>,
     replaying:bool, replay_tick:f32, last:Instant, rate_at:Instant, rate_checked:u64, rate:f64,
@@ -12,26 +12,37 @@ struct App {
 impl App {
     fn new(cc:&eframe::CreationContext<'_>)->Self {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        let level=Level::demo();let params=Physics::default();
-        Self{level,solver:Solver::new(params,256),params,beam:256,running:false,speed:32,zoom:1.,follow:true,camera:0.,cam_y:0.,show_dead:true,source:String::new(),path:String::new(),message:String::new(),name:"Built-in demo".into(),full:vec![],replaying:false,replay_tick:0.,last:Instant::now(),rate_at:Instant::now(),rate_checked:0,rate:0.}
+        let level=Arc::new(Level::demo());let params=Physics::default();
+        let (worker,solver)=Worker::new(level.clone(),params,256);
+        Self{level,solver,worker,params,beam:256,running:false,speed:32,zoom:1.,follow:true,camera:0.,cam_y:0.,show_dead:true,source:String::new(),path:String::new(),message:String::new(),name:"Built-in demo".into(),full:vec![],replaying:false,replay_tick:0.,last:Instant::now(),rate_at:Instant::now(),rate_checked:0,rate:0.}
     }
     fn reset(&mut self) {
-        self.solver=Solver::new(self.params,self.beam);self.running=false;self.full.clear();self.replaying=false;self.replay_tick=0.;self.camera=0.;self.cam_y=0.;self.rate_checked=0;self.rate=0.;self.rate_at=Instant::now();self.message.clear();
+        (self.worker,self.solver)=Worker::new(self.level.clone(),self.params,self.beam);self.running=false;self.full.clear();self.replaying=false;self.replay_tick=0.;self.camera=0.;self.cam_y=0.;self.rate_checked=0;self.rate=0.;self.rate_at=Instant::now();self.message.clear();
     }
     fn load(&mut self,text:&str,name:&str) {
-        match Level::parse(text) { Ok(l)=>{self.level=l;self.name=name.into();self.reset();self.message="Level loaded".into();},Err(e)=>self.message=e }
+        match Level::parse(text) { Ok(l)=>{self.level=Arc::new(l);self.name=name.into();self.reset();self.message="Level loaded".into();},Err(e)=>self.message=e }
     }
     fn load_path(&mut self,path:&Path) {
         let r=(||{let m=std::fs::metadata(path).map_err(|e|e.to_string())?;if m.len()>32*1024*1024{return Err("File exceeds 32 MiB".into());}std::fs::read_to_string(path).map_err(|e|e.to_string())})();
         match r {Ok(t)=>self.load(&t,&path.to_string_lossy()),Err(e)=>self.message=e}
     }
-    fn advance(&mut self) {
-        self.solver.advance(&self.level);
-        if self.solver.status!=Status::Searching {self.running=false;}
-        if self.solver.status==Status::Found && self.full.is_empty() {
-            match replay(&self.level,self.solver.physics,self.solver.solution.as_deref().unwrap_or(&[]),self.solver.tick) {
-                Ok(p)=>{self.full=p;self.message="Replay verified in the approximate simulator".into();},Err(e)=>self.message=format!("Replay failed: {e}"),
+    fn request(&mut self,ticks:usize) {
+        if let Err(e)=self.worker.request(ticks) {self.running=false;self.message=e;}
+    }
+    fn poll_worker(&mut self) {
+        match self.worker.poll() {
+            Ok(Some(u))=>{
+                self.solver=u.snapshot;
+                if self.solver.status!=Status::Searching {self.running=false;}
+                if let Some(route)=u.route {
+                    match route {
+                        Ok(p)=>{self.full=p;self.message="Replay verified in the approximate simulator".into();},
+                        Err(e)=>self.message=format!("Replay failed: {e}"),
+                    }
+                }
             }
+            Ok(None)=>{},
+            Err(e)=>{self.running=false;self.message=e;}
         }
     }
     fn export(&mut self) {
@@ -50,16 +61,14 @@ impl eframe::App for App {
         let now=Instant::now();let dt=now.duration_since(self.last).as_secs_f32().min(0.1);self.last=now;
         let dropped=ctx.input(|i|i.raw.dropped_files.clone());
         for f in dropped {if let Some(path)=f.path {self.load_path(&path);} else if let Some(bytes)=f.bytes {match std::str::from_utf8(&bytes) {Ok(t)=>self.load(t,&f.name),Err(e)=>self.message=e.to_string()}}}
-        if self.running {
-            let budget=Instant::now();
-            for _ in 0..self.speed {if !self.running || budget.elapsed()>Duration::from_millis(7){break;}self.advance();}
-        }
+        self.poll_worker();
+        if self.running && !self.worker.pending() {self.request(self.speed);}
         if self.rate_at.elapsed()>=Duration::from_millis(500) {
             self.rate=self.solver.checked.saturating_sub(self.rate_checked) as f64/self.rate_at.elapsed().as_secs_f64();self.rate_checked=self.solver.checked;self.rate_at=Instant::now();
         }
         if self.replaying {self.replay_tick=(self.replay_tick+dt*HZ as f32).min(self.full.len().saturating_sub(1) as f32);if self.replay_tick>=self.full.len().saturating_sub(1) as f32 {self.replaying=false;}}
         egui::TopBottomPanel::top("top").show(ctx,|ui| {
-            ui.horizontal(|ui|{ui.heading("GDLVL / TRACE LAB");ui.label("v0.1  ·  experimental cube physics");ui.separator();ui.label(&self.name);});
+            ui.horizontal(|ui|{ui.heading("GDLVL / TRACE LAB");ui.label("v0.2  ·  background parallel search");ui.separator();ui.label(&self.name);});
         });
         egui::SidePanel::left("controls").resizable(true).default_width(290.).show(ctx,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|{
@@ -67,10 +76,10 @@ impl eframe::App for App {
                 ui.horizontal(|ui|{
                     let can=self.solver.status==Status::Searching;
                     if ui.add_enabled(can,egui::Button::new(if self.running{"Pause"}else{"Run"})).clicked(){self.running=!self.running;}
-                    if ui.add_enabled(can && !self.running,egui::Button::new("Step")).clicked(){self.advance();}
+                    if ui.add_enabled(can && !self.running && !self.worker.pending(),egui::Button::new("Step")).clicked(){self.request(1);}
                     if ui.button("Reset").clicked(){self.reset();}
                 });
-                ui.add(egui::Slider::new(&mut self.speed,1..=512).logarithmic(true).text("ticks / frame"));
+                ui.add(egui::Slider::new(&mut self.speed,1..=512).logarithmic(true).text("ticks / worker batch"));
                 let mut changed=false;
                 ui.add_enabled_ui(!self.running,|ui|{
                     changed|=ui.add(egui::Slider::new(&mut self.beam,32..=1024).logarithmic(true).text("beam width")).changed();
@@ -84,14 +93,14 @@ impl eframe::App for App {
                 });
                 if changed {self.reset();}
                 ui.separator();
-                let status=match self.solver.status {Status::Searching if self.running=>"SEARCHING",Status::Searching=>"PAUSED",Status::Found=>"MODEL ROUTE FOUND",Status::Exhausted=>"NO ROUTE IN SEARCH",Status::Limit=>"TICK LIMIT"};
+                let status=match self.solver.status {Status::Searching if self.running=>"SEARCHING",Status::Searching if self.worker.pending()=>"FINISHING BATCH",Status::Searching=>"PAUSED",Status::Found=>"MODEL ROUTE FOUND",Status::Exhausted=>"NO ROUTE IN SEARCH",Status::Limit=>"TICK LIMIT"};
                 ui.colored_label(if self.solver.status==Status::Found {Color32::LIGHT_GREEN}else{Color32::LIGHT_BLUE},status);
                 let progress=(self.solver.x()/self.level.finish).clamp(0.,1.);
                 ui.add(egui::ProgressBar::new(progress).show_percentage());
                 egui::Grid::new("stats").striped(true).show(ui,|ui|{
                     ui.label("Physics tick");ui.label(self.solver.tick.to_string());ui.end_row();
                     ui.label("Simulated time");ui.label(format!("{:.2} s",self.solver.tick as f32/HZ as f32));ui.end_row();
-                    ui.label("Live states");ui.label(self.solver.frontier.len().to_string());ui.end_row();
+                    ui.label("Live states");ui.label(self.solver.live_count.to_string());ui.end_row();
                     ui.label("Evaluated");ui.label(self.solver.checked.to_string());ui.end_row();
                     ui.label("Collisions");ui.label(self.solver.crashes.to_string());ui.end_row();
                     ui.label("Merged / pruned");ui.label(self.solver.pruned.to_string());ui.end_row();
@@ -111,7 +120,7 @@ impl eframe::App for App {
                 if ui.button("Load file path").clicked(){let p=self.path.trim().to_owned();self.load_path(Path::new(&p));}
                 ui.add(egui::TextEdit::multiline(&mut self.source).desired_rows(3).hint_text("kA2,0;1,8,2,210,3,15; ..."));
                 if ui.button("Load pasted string").clicked(){let t=std::mem::take(&mut self.source);self.load(&t,"Pasted level");self.source=t;}
-                if ui.button("Load demo").clicked(){self.level=Level::demo();self.name="Built-in demo".into();self.reset();}
+                if ui.button("Load demo").clicked(){self.level=Arc::new(Level::demo());self.name="Built-in demo".into();self.reset();}
                 if self.level.incomplete(){ui.colored_label(Color32::YELLOW,"PARTIAL LEVEL MODEL — route is not proof of playability.");
                     for w in self.level.warnings.iter().take(12){ui.label(w);}
                     for (id,count) in self.level.unknown.iter().take(24){ui.label(format!("Unsupported ID {id}: {count}"));}
@@ -155,7 +164,7 @@ impl eframe::App for App {
             let fx=project(Point{x:self.level.finish,y:0.}).x;painter.line_segment([Pos2::new(fx,rect.top()),Pos2::new(fx,rect.bottom())],Stroke::new(2.,Color32::LIGHT_GREEN));
             painter.text(rect.left_top()+Vec2::new(12.,10.),egui::Align2::LEFT_TOP,"BLUE candidate   RED collision   GREEN verified model route   GOLD jump",egui::FontId::monospace(12.),Color32::LIGHT_GRAY);
         });
-        if self.running || self.replaying {ctx.request_repaint_after(Duration::from_millis(8));}
+        if self.running || self.replaying || self.worker.pending() {ctx.request_repaint_after(Duration::from_millis(8));}
     }
 }
 fn main()->eframe::Result<()> {
