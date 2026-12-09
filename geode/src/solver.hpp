@@ -11,15 +11,16 @@
 namespace agd {
 struct Point {float x=0,y=105;};
 struct Box {float l,b,r,t; bool hazard;};
-struct World {std::vector<Box> boxes; bool partial=false;};
+struct World {std::vector<Box> boxes; bool partial=false;float limit=std::numeric_limits<float>::infinity();};
 struct Body {Point p; float vy=0; bool ground=true;};
-struct Physics {float dx=1.3f, gravity=0.0416667f, jump=2.416667f, half=15.f, floor=90.f;};
+struct Physics {float dx=1.29825044f, gravity=0.054f, jump=2.795f, half=15.f, floor=90.f;};
 struct Path {std::vector<Body> states;std::vector<uint8_t> inputs;};
 struct Forecast {uint64_t session=0;uint32_t anchor=0;bool partial=false;unsigned depth=0,checked=0;std::vector<Path> paths;};
 inline bool step(const World& world, Physics ph, Body old, bool jump, Body& next){
     next=old;
     if(jump&&old.ground)next.vy=ph.jump;
-    next.vy-=ph.gravity;next.p.x+=ph.dx;next.p.y+=next.vy;next.ground=false;
+    if(!(jump&&old.ground))next.vy=std::max(-3.75f,next.vy-ph.gravity);next.p.x+=ph.dx;next.p.y+=next.vy;next.ground=false;
+    if(next.p.x+ph.half>=world.limit)return false;
     float floor=ph.floor;
     if(next.vy<=0){
         for(const auto& b:world.boxes){
@@ -76,6 +77,17 @@ inline Forecast solve(const World& world,Physics ph,Body start,uint64_t session,
         path.states.push_back(start);std::reverse(path.states.begin(),path.states.end());std::reverse(path.inputs.begin(),path.inputs.end());f.paths.push_back(std::move(path));
     }
     return f;
+}
+// A candidate is executable only at the actual observed tick and state.
+enum class Action { Wait, Coast, Jump, Diverged };
+inline Action action(const Forecast& f,uint64_t session,uint32_t tick,const Body& b){
+    if(f.session!=session||tick<f.anchor||f.paths.empty())return Action::Wait;
+    const auto& p=f.paths.front();const size_t i=tick-f.anchor;
+    if(i>=p.inputs.size()||i>=p.states.size())return Action::Wait;
+    const auto& a=p.states[i];
+    if(std::abs(a.p.x-b.p.x)>1.5f||std::abs(a.p.y-b.p.y)>2.f||std::abs(a.vy-b.vy)>.25f||a.ground!=b.ground)return Action::Diverged;
+    if(p.inputs[i]&&!b.ground)return Action::Diverged;
+    return p.inputs[i]?Action::Jump:Action::Coast;
 }
 inline bool compatible(const Body& a,const Body& b){
     return std::abs(a.p.x-b.p.x)<2.f&&std::abs(a.p.y-b.p.y)<2.f&&std::abs(a.vy-b.vy)<.2f&&a.ground==b.ground;

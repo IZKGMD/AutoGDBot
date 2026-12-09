@@ -9,6 +9,8 @@
 #include <thread>
 #include <memory>
 #include <cstdio>
+#include <fstream>
+#include <filesystem>
 using namespace geode::prelude;
 namespace {
 constexpr int traceTag=0x41474254,hudTag=0x41474255;
@@ -20,7 +22,7 @@ struct Worker {
         while(true){
             Job j;
             {std::unique_lock lock(mutex);cv.wait(lock,[&]{return stop||job.has_value();});if(stop)return;j=std::move(*job);job.reset();}
-            auto f=agd::solve(j.world,j.ph,j.body,j.session,j.tick,240,192,30,&gen,j.generation);
+            auto f=agd::solve(j.world,j.ph,j.body,j.session,j.tick,240,256,30,&gen,j.generation);
             {std::lock_guard lock(mutex);if(!stop&&gen.load()==j.generation)result=std::move(f);}
         }
     }){}
@@ -32,12 +34,15 @@ struct Worker {
 struct Session {
     std::unique_ptr<Worker> worker;
     std::optional<agd::Forecast> forecast;
+    std::optional<agd::Forecast> plan;
+    bool held=false;unsigned jumps=0,divergences=0;uint32_t lastRequest=0;
+    std::ofstream telemetry;
     uint64_t id=0;uint32_t tick=0;
     bool previous=false,partial=false;
-    float lastX=0,lastY=0,dx=1.3f;
+    float lastX=0,lastY=0,dx=1.29825044f;
     agd::Body observed;
-    void reset(){if(worker)worker->clear();forecast.reset();++id;tick=0;previous=false;partial=false;dx=1.3f;}
-    void close(){reset();worker.reset();}
+    void reset(){if(worker)worker->clear();forecast.reset();plan.reset();++id;tick=0;previous=false;partial=false;dx=1.29825044f;jumps=0;divergences=0;lastRequest=0;}
+    void close(){reset();worker.reset();telemetry.close();}
 } session;
 bool active(GJBaseGameLayer* l){
     auto* pl=PlayLayer::get();
@@ -53,9 +58,11 @@ agd::World collect(GJBaseGameLayer* l,float x,float dx){
         auto* o=static_cast<GameObject*>(objects->objectAtIndex(i));if(!o||o->m_isGroupDisabled)continue;
         int type=static_cast<int>(o->m_objectType);
         if(type==7)continue; // decoration
+        const int id=o->m_objectID;
+        if(type==20 && ((id>=22&&id<=33)||id==899||id==900||id==901))continue; // known color/visual controls
         const float ox=o->getPositionX();
         if(ox<x-180.f||ox>x+std::max(600.f,dx*250.f+180.f))continue;
-        if(type!=0&&type!=2&&type!=47){w.partial=true;continue;}
+        if(type!=0&&type!=2&&type!=47){w.partial=true;auto r=o->getObjectRect();if(ox>=x-15.f)w.limit=std::min(w.limit,r.origin.x);continue;}
         auto r=o->getObjectRect();
         if(r.size.width<=0||r.size.height<=0)continue;
         w.boxes.push_back({r.origin.x,r.origin.y,r.origin.x+r.size.width,r.origin.y+r.size.height,type!=0});
@@ -63,23 +70,50 @@ agd::World collect(GJBaseGameLayer* l,float x,float dx){
     }
     return w;
 }
-void sample(GJBaseGameLayer* l){
-    if(!active(l)){if(session.previous)session.reset();return;}
+void release(GJBaseGameLayer* l){
+    if(session.held){session.held=false;l->handleButton(false,1,true);}
+}
+void sample(GJBaseGameLayer* l,float dt){
+    if(!active(l)){release(l);if(session.previous)session.reset();return;}
     auto* p=l->m_player1;float x=p->getPositionX(),y=p->getPositionY();
-    if(!std::isfinite(x)||!std::isfinite(y)){session.reset();return;}
+    if(!std::isfinite(x)||!std::isfinite(y)){release(l);session.reset();return;}
     if(session.previous){
         float delta=x-session.lastX;
-        if(delta<-.01f||delta>10.f){session.reset();}
+        if(delta<-.01f||delta>10.f){release(l);session.reset();}
         else if(delta>.001f)session.dx=delta;
     }
     session.observed={{x,y},p->m_isOnGround?0.f:(session.previous?y-session.lastY:0.f),p->m_isOnGround};
     session.lastX=x;session.lastY=y;session.previous=true;
     if(!session.worker)session.worker=std::make_unique<Worker>();
-    if(auto f=session.worker->poll();f&&f->session==session.id)session.forecast=std::move(f);
-    if(session.tick%24==0){
+    if(auto f=session.worker->poll();f&&f->session==session.id){
+        auto action=agd::action(*f,session.id,session.tick,session.observed);
+        if((action==agd::Action::Coast||action==agd::Action::Jump)&&f->depth>=24){
+            if(!session.plan||session.plan->anchor+session.plan->depth< f->anchor+f->depth)
+                session.plan=*f;
+        }
+        session.forecast=std::move(f);
+    }
+    const bool drive=Mod::get()->getSettingValue<bool>("autoplay");
+    auto action=session.plan?agd::action(*session.plan,session.id,session.tick,session.observed):agd::Action::Wait;
+    if(action==agd::Action::Diverged){++session.divergences;session.plan.reset();}
+    const bool jump=drive&&action==agd::Action::Jump&&p->m_isOnGround;
+    // One-tick pulse, always release on next tick. No action without an aligned plan.
+    if(session.held)release(l);
+    if(jump){l->handleButton(true,1,true);session.held=true;++session.jumps;}
+    if(session.tick%12==0){
         auto world=collect(l,x,session.dx);session.partial=world.partial;
         agd::Physics ph;ph.dx=session.dx;
         session.worker->submit({std::move(world),ph,session.observed,session.id,session.tick,0});
+    }
+    if(Mod::get()->getSettingValue<bool>("diagnostics")&&session.tick<72000){
+        if(!session.telemetry.is_open()){
+            session.telemetry.open(Mod::get()->getSaveDir()/"stereo-trace.csv",std::ios::trunc);
+            if(session.telemetry)session.telemetry<<"session,tick,dt,x,y,raw_vy,delta_y,ground,jump,decision,divergences\n";
+        }
+        if(session.telemetry){
+            session.telemetry<<session.id<<','<<session.tick<<','<<dt<<','<<x<<','<<y<<','<<p->m_yVelocity<<','<<session.observed.vy<<','<<p->m_isOnGround<<','<<jump<<','<<static_cast<int>(action)<<','<<session.divergences<<'\n';
+            if(session.tick%120==0)session.telemetry.flush();
+        }
     }
     ++session.tick;
 }
@@ -97,16 +131,21 @@ void render(GJBaseGameLayer* l){
     label->setVisible(true);
     if(!active(l)){label->setString("AutoGDBot | unsupported mode");return;}
     if(!session.forecast||session.forecast->session!=session.id||session.tick-session.forecast->anchor>72){label->setString("AutoGDBot | calculating...");return;}
-    const auto& f=*session.forecast;char text[160];
-    std::snprintf(text,sizeof(text),"AutoGDBot | %u ticks | %u states | %s",f.depth,f.checked,f.partial?"PARTIAL":"MODEL");
+    const auto& f=session.plan?*session.plan:*session.forecast;char text[200];
+    std::snprintf(text,sizeof(text),"AGD v0.7 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?"TAS PRACTICE":"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
     label->setString(text);
     if(!node){node=CCDrawNode::create();parent->addChild(node,1000,traceTag);}
-    for(size_t j=0;j<f.paths.size();++j){
+    for(size_t j=0;j<std::min<size_t>(1,f.paths.size());++j){
         const auto& path=f.paths[j].states;
-        auto color=f.partial?ccColor4F{1.f,.7f,.2f,.55f}:j==0?ccColor4F{.3f,1.f,.5f,.9f}:ccColor4F{.2f,.8f,1.f,.45f};
-        for(size_t i=1;i<path.size();++i){
-            if(path[i].p.x<p->getPositionX()-3.f)continue;
-            node->drawSegment({path[i-1].p.x,path[i-1].p.y},{path[i].p.x,path[i].p.y},j==0?1.1f:.6f,color);
+        const auto color=f.partial?ccColor4F{1.f,.75f,.25f,.9f}:ccColor4F{.3f,1.f,.55f,.95f};
+        const size_t start=session.tick>f.anchor?session.tick-f.anchor-1:0;
+        if(start>=path.size())continue;
+        if(std::abs(path[start].p.x-p->getPositionX())>4.f||std::abs(path[start].p.y-p->getPositionY())>6.f)continue;
+        CCPoint prev{p->getPositionX(),p->getPositionY()};
+        for(size_t i=start+1;i<path.size();++i){
+            CCPoint next{path[i].p.x,path[i].p.y};
+            node->drawSegment(prev,next,.65f,color);prev=next;
+            if(f.paths[j].inputs[i-1])node->drawDot({path[i-1].p.x,path[i-1].p.y},2.1f,{1.f,.85f,.25f,1.f});
         }
     }
 }
@@ -116,12 +155,12 @@ class $modify(AGDPlayLayer,PlayLayer){
         if(!PlayLayer::init(level,dontCreateObjects))return false;
         session.reset();return true;
     }
-    void resetLevel(){session.reset();PlayLayer::resetLevel();}
-    void onExit(){session.close();PlayLayer::onExit();}
+    void resetLevel(){release(this);session.reset();PlayLayer::resetLevel();}
+    void onExit(){release(this);session.close();PlayLayer::onExit();}
 };
 class $modify(AGDGameLayer,GJBaseGameLayer){
     void processCommands(float dt,bool half,bool last){
-        if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==this)sample(this);
+        if(static_cast<GJBaseGameLayer*>(PlayLayer::get())==this)sample(this,dt);
         GJBaseGameLayer::processCommands(dt,half,last);
     }
     void update(float dt){

@@ -15,5 +15,15 @@ int main(){
     World wall;wall.boxes.push_back({40,90,60,1000,true});
     auto blocked=solve(wall,p,b,1,0,120,128,10000);assert(blocked.depth<120);
     std::atomic<uint64_t> gen{2};auto canceled=solve(empty,p,b,1,0,100,64,1000,&gen,1);assert(canceled.depth==0);
+    // Action timeline and refusal on drift or wrong attempt.
+    assert(action(f,7,0,b)==(path.inputs[0]?Action::Jump:Action::Coast));
+    assert(action(f,8,0,b)==Action::Wait);
+    auto drift=b;drift.p.y+=8.f;assert(action(f,7,0,drift)==Action::Diverged);
+    assert(action(f,7,180,path.states.back())==Action::Wait);
+    World portal;portal.partial=true;portal.limit=120;
+    auto limited=solve(portal,p,b,1,0,180,128,10000);
+    assert(limited.depth<180);
+    assert(limited.paths.front().states.back().p.x+p.half<portal.limit);
+    assert(std::find(path.inputs.begin(),path.inputs.end(),1)!=path.inputs.end());
     std::cout<<"Native solver tests passed\n";
 }

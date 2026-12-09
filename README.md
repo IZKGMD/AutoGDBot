@@ -1,13 +1,18 @@
-# AutoGDBot Native v0.6
+# AutoGDBot Native v0.7 — Stereo Madness milestone 1
 
-One Geode mod, C++ only. No external EXE, UDP, separate window, or modified game executable. Install the Windows artifact from Actions in geode/mods (replaces v0.5 bridge by retaining its mod ID). GD 2.2091 and Geode 6. Enter a level in practice mode; predicted paths and a diagnostic label appear in the game.
+Install one .geode on Windows GD 2.2091 / Geode 6. In the mod settings enable **Auto-jump (practice TAS, experimental)**, then enter practice mode. Default is trace-only. This stage targets the opening normal-speed cube section, NOT a completed Stereo Madness clear.
 
-## Implementation
-- Actual loaded GameObject rectangles sampled on game thread; decorations omitted.
-- Background bounded reachability search, 240 nominal ticks, beam width 192, soft 30 ms budget per forecast. Every 24 observed calls a new local snapshot replaces stale work.
-- Quantized dedupe with exact surviving state, parent-linked paths, eight displayed alternatives.
-- Cube normal gravity/full size only. Approximate AABB hazards and static geometry; ignores trigger effects and mechanics not yet implemented. Orange = incomplete local model; green = preferred model candidate, not an actual verified solution.
-- No automatic input in this build. Actual game calibration, full modes, trigger simulation and safe local TAS controller remain to implement.
-- Core tests run separately from the Windows Geode build. In-game visual behavior requires actual client testing.
+- One main trace with gold press markers. Draw only when aligned with observed player.
+- Tick-indexed plan, checks x/y/vertical delta/ground state before each press; stale and divergent routes cannot drive. One-tick jump pulses, released on next tick or reset/exit.
+- Stop prediction before unmodeled gameplay objects. Known cosmetic color controls ignored.
+- Normal-speed model starts from documented reference values 1.29825044 px/tick, raw jump 11.180 and gravity 0.216, with provisional 0.25 conversion to position delta. Actual tick phase, collision boxes and calibration remain unverified in-game.
+- Calibration CSV in Geode mod save directory: stereo-trace.csv. Contains pre-step tick, hook dt, x/y, raw game velocity, measured delta-y, grounded, issued jump and drift count. No external process, no network.
+- The model uses approximate static AABB geometry. No ship, portals, pads, or full-level proof. Practice-only, no normal-mode input.
 
-Rust prototype remains in Git history. Reference: https://github.com/gdsolver/gdsolver (architecture only; independently written code).
+## Acceptance sequence
+1. Flat floor: measured tick spacing and jump arc vs observed game.
+2. Opening Stereo Madness cube obstacles: repeatable automatic press/release, no death, aligned trace.
+3. Ship and portals: measured transitions and continuous control.
+4. Full Stereo Madness practice run from start to finish, without checkpoints or human input, verified in actual GD. A successful CI is not evidence of this.
+
+Reference: https://github.com/gdsolver/gdsolver/blob/main/dp/src/dp/speed.hpp (numerical reference only; independent implementation).

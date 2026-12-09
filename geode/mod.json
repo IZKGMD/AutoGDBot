@@ -5,7 +5,7 @@
   },
   "id": "izkgmd.autogdbot-bridge",
   "name": "AutoGDBot Native",
-  "version": "v0.6.0",
+  "version": "v0.7.0",
   "developer": "IZKGMD",
   "description": "Native in-game practice-mode C++ solver and predictive traces.",
   "links": {
@@ -15,6 +15,16 @@
     "enabled": {
       "type": "bool",
       "name": "Show practice-mode predictions",
+      "default": true
+    },
+    "autoplay": {
+      "type": "bool",
+      "name": "Auto-jump (practice TAS, experimental)",
+      "default": false
+    },
+    "diagnostics": {
+      "type": "bool",
+      "name": "Record calibration CSV",
       "default": true
     }
   }
