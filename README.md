@@ -1,4 +1,4 @@
-# AutoGDBot Native v0.7.5 — Stereo Madness milestone 1
+# AutoGDBot Native v0.7.6 — Stereo Madness milestone 1
 
 Install one .geode on Windows GD 2.2091 / Geode 6. In the mod settings enable **Auto-jump (experimental TAS)**, then enter normal or practice mode. Default is trace-only. This stage targets the opening normal-speed cube section, NOT a completed Stereo Madness clear.
 
@@ -25,3 +25,6 @@ User-provided CSV: two identical attempts, 391 samples each. Input at tick 382, 
 
 ### Platform milestone (v0.7.5)
 The v0.7.4 video reaches 6.46% of Stereo Madness, four jumps, drift 0 at 6.00%, drift 1 at 6.29%. The forecast lands near the trailing edge of the second platform. A minimum 7-unit overlap at landing is a provisional conservative model change, not measured engine geometry. Invalid old plans are cleared before testing new ones; up to 16 candidate paths can be checked against the real player (only one displayed). Diagnostic CSV includes expected state and plan bounds. Tests cover a near-edge landing and alternative-route recovery; the real platform section still needs a game run.
+
+### Proactive planning (v0.7.6)
+Target horizon 720 ticks (3 s at 240 Hz), subject to 60 ms worker budget and known-mechanics boundaries. On a committed route, preserve the next 96 ticks and start the next search from the predicted endpoint. Stitch only exact matching endpoints and accept only candidates compatible with the observed live state. Allow one job to finish instead of canceling it every 12 ticks; filter collision geometry once per shared X coordinate, reducing per-state scans. HUD `ahead` counts future-anchor requests, not successful extensions. Unit tests cover long horizons, exact prefix joins, and distant geometry filtering. In-game throughput and passage beyond 6.46% are not yet measured.

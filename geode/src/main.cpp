@@ -14,34 +14,37 @@
 using namespace geode::prelude;
 namespace {
 constexpr int traceTag=0x41474254,hudTag=0x41474255;
-struct Job {agd::World world;agd::Physics ph;agd::Body body;uint64_t session;uint32_t tick;uint64_t generation;};
+struct Job {agd::World world;agd::Physics ph;agd::Body body;uint64_t session;uint32_t tick;uint64_t generation;std::optional<agd::Seed> seed;};
 struct Worker {
     std::mutex mutex;std::condition_variable cv;std::optional<Job> job;
-    std::optional<agd::Forecast> result;std::atomic<uint64_t> gen{0};bool stop=false;std::thread thread;
+    std::optional<agd::Forecast> result;std::atomic<uint64_t> gen{0};bool stop=false,busy=false;std::thread thread;
     Worker():thread([this]{
         while(true){
             Job j;
             {std::unique_lock lock(mutex);cv.wait(lock,[&]{return stop||job.has_value();});if(stop)return;j=std::move(*job);job.reset();}
-            auto f=agd::solve(j.world,j.ph,j.body,j.session,j.tick,240,256,30,&gen,j.generation);
-            {std::lock_guard lock(mutex);if(!stop&&gen.load()==j.generation)result=std::move(f);}
+            const unsigned horizon=j.seed?agd::lookaheadTicks-agd::prefixTicks:agd::lookaheadTicks;
+            auto f=agd::solve(j.world,j.ph,j.body,j.session,j.tick,horizon,256,60,&gen,j.generation);
+            const bool valid=!j.seed||agd::prepend_seed(f,*j.seed);
+            {std::lock_guard lock(mutex);busy=false;if(valid&&!stop&&gen.load()==j.generation)result=std::move(f);}
         }
     }){}
     ~Worker(){{std::lock_guard lock(mutex);stop=true;++gen;job.reset();}cv.notify_one();thread.join();}
-    void submit(Job j){std::lock_guard lock(mutex);j.generation=++gen;job=std::move(j);cv.notify_one();}
-    void clear(){std::lock_guard lock(mutex);++gen;job.reset();result.reset();}
+    bool idle(){std::lock_guard lock(mutex);return !busy&&!job&&!result;}
+    bool submit(Job j){std::lock_guard lock(mutex);if(busy||job||result)return false;j.generation=++gen;busy=true;job=std::move(j);cv.notify_one();return true;}
+    void clear(){std::lock_guard lock(mutex);++gen;if(job){job.reset();busy=false;}result.reset();}
     std::optional<agd::Forecast> poll(){std::lock_guard lock(mutex);auto f=std::move(result);result.reset();return f;}
 };
 struct Session {
     std::unique_ptr<Worker> worker;
     std::optional<agd::Forecast> forecast;
     std::optional<agd::Forecast> plan;
-    bool held=false;unsigned jumps=0,divergences=0;uint32_t lastRequest=0;
+    bool held=false;unsigned jumps=0,divergences=0,preplans=0;uint32_t lastRequest=0;
     std::ofstream telemetry;
     uint64_t id=0;uint32_t tick=0;
     bool previous=false,partial=false;
     float lastX=0,lastY=0,dx=1.29825044f;
     agd::Body observed;
-    void reset(){if(worker)worker->clear();forecast.reset();plan.reset();++id;tick=0;previous=false;partial=false;dx=1.29825044f;jumps=0;divergences=0;lastRequest=0;}
+    void reset(){if(worker)worker->clear();forecast.reset();plan.reset();++id;tick=0;previous=false;partial=false;dx=1.29825044f;jumps=0;divergences=0;preplans=0;lastRequest=0;}
     void close(){reset();worker.reset();telemetry.close();}
 } session;
 bool active(GJBaseGameLayer* l){
@@ -61,7 +64,7 @@ agd::World collect(GJBaseGameLayer* l,float x,float dx){
         const int id=o->m_objectID;
         if(type==20 && ((id>=22&&id<=33)||id==899||id==900||id==901))continue; // known color/visual controls
         const float ox=o->getPositionX();
-        if(ox<x-180.f||ox>x+std::max(600.f,dx*250.f+180.f))continue;
+        if(ox<x-180.f||ox>x+std::max(600.f,dx*(agd::lookaheadTicks+20.f)+180.f))continue;
         if(type!=0&&type!=2&&type!=47){w.partial=true;auto r=o->getObjectRect();if(ox>=x-15.f)w.limit=std::min(w.limit,r.origin.x);continue;}
         auto r=o->getObjectRect();
         if(r.size.width<=0||r.size.height<=0)continue;
@@ -119,11 +122,25 @@ void sample(GJBaseGameLayer* l,float dt){
     // One-tick pulse, always release on next tick. No action without an aligned plan.
     if(session.held)releaseBotButton(l);
     if(jump){l->handleButton(true,1,true);session.held=true;++session.jumps;}
-    if(session.tick%12==0){
-        session.lastRequest=session.tick;
+    // Keep an in-flight forecast alive: the old 12-tick cancellation
+    // policy could starve the solver when frames were fast.
+    const unsigned remaining=session.plan?session.plan->anchor+session.plan->depth-session.tick:0;
+    const unsigned interval=remaining>360?48u:12u;
+    if(session.worker->idle()&&(session.tick==0||session.tick-session.lastRequest>=interval)){
         auto world=collect(l,x,session.dx);session.partial=world.partial;
         agd::Physics ph;ph.dx=session.dx;
-        session.worker->submit({std::move(world),ph,session.observed,session.id,session.tick,0});
+        Job job{std::move(world),ph,session.observed,session.id,session.tick,0,std::nullopt};
+        agd::Seed seed;
+        if(drive&&session.plan&&remaining>agd::prefixTicks+24&&
+           agd::make_seed(*session.plan,session.tick,agd::prefixTicks,seed)){
+            job.tick=seed.anchor+static_cast<uint32_t>(seed.prefix.inputs.size());
+            job.body=seed.prefix.states.back();
+            job.seed=std::move(seed);
+        }
+        const bool future=job.seed.has_value();
+        if(session.worker->submit(std::move(job))){
+            session.lastRequest=session.tick;if(future)++session.preplans;
+        }
     }
     if(Mod::get()->getSettingValue<bool>("diagnostics")&&session.tick<72000){
         if(!session.telemetry.is_open()){
@@ -161,7 +178,7 @@ void render(GJBaseGameLayer* l){
     if(!active(l)){label->setString(p->m_isDead?"AutoGDBot | collision":"AutoGDBot | unsupported mode");return;}
     if(!session.plan&&(!session.forecast||session.forecast->session!=session.id||session.tick-session.forecast->anchor>72)){label->setString("AutoGDBot | calculating...");return;}
     const auto& f=session.plan?*session.plan:*session.forecast;char text[200];
-    std::snprintf(text,sizeof(text),"AGD v0.7.5 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
+    std::snprintf(text,sizeof(text),"AGD v0.7.6 | %s | +%u ticks | jumps %u | drift %u | ahead %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences,session.preplans);
     label->setString(text);
     if(!node){node=CCDrawNode::create();parent->addChild(node,1000,traceTag);}
     for(size_t j=0;j<std::min<size_t>(1,f.paths.size());++j){

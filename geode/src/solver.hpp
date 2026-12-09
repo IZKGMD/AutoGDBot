@@ -16,6 +16,7 @@ struct Body {Point p; float vy=0; bool ground=true;};
 // Stereo Madness 1x calibration: two attempts, eight observed airborne ticks.
 // Engine raw velocity is converted to world delta with 0.225, not 0.25.
 constexpr float normalDx=1.29825044f, velocityScale=.225f;
+constexpr unsigned lookaheadTicks=720, prefixTicks=96;
 struct Physics {float dx=normalDx, gravity=.216f*velocityScale, jump=11.180f*velocityScale, half=15.f, floor=90.f;float approachMargin=10.f, exitMargin=1.f, verticalMargin=2.f, supportOverlap=7.f;};
 struct Path {std::vector<Body> states;std::vector<uint8_t> inputs;};
 struct Forecast {uint64_t session=0;uint32_t anchor=0;bool partial=false;unsigned depth=0,checked=0;std::vector<Path> paths;};
@@ -68,19 +69,27 @@ inline Forecast solve(const World& world,Physics ph,Body start,uint64_t session,
     unsigned horizon=240,unsigned width=192,unsigned budgetMs=30,const std::atomic<uint64_t>* generation=nullptr,uint64_t expected=0){
     struct Node {Body body;unsigned parent,jumps;bool jump;float margin;};
     Forecast f;f.session=session;f.anchor=tick;f.partial=world.partial;
-    horizon=std::clamp(horizon,1u,480u);width=std::clamp(width,1u,512u);
+    horizon=std::clamp(horizon,1u,lookaheadTicks);width=std::clamp(width,1u,512u);
     std::vector<Node> arena;arena.reserve((horizon+1)*width);arena.push_back({start,0,0,false,32.f});
     std::vector<unsigned> current{0}, next;std::vector<Node> candidates;
+    World local;local.partial=world.partial;local.limit=world.limit;local.boxes.reserve(world.boxes.size());
     auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(budgetMs);
     for(unsigned depth=0;depth<horizon;++depth){
         if(generation&&generation->load(std::memory_order_relaxed)!=expected)return f;
         if(depth&&std::chrono::steady_clock::now()>=deadline)break;
+        // All cube candidates share X on this tick. Filter once, not for each
+        // state: nearby hazards, landing surfaces and the clearance envelope.
+        const float x=arena[current.front()].body.p.x;
+        const float left=x-ph.half-32.f-ph.exitMargin;
+        const float right=x+ph.dx+ph.half+32.f+ph.approachMargin;
+        local.boxes.clear();
+        for(const auto& b:world.boxes)if(b.r>=left&&b.l<=right)local.boxes.push_back(b);
         candidates.clear();
         for(unsigned id:current){
             const auto& n=arena[id];
             for(unsigned j=0;j<=(n.body.ground?1u:0u);++j){
                 Body b;++f.checked;
-                if(step(world,ph,n.body,j!=0,b))candidates.push_back({b,id,n.jumps+j,j!=0,std::min(n.margin,clearance(world,ph,b))});
+                if(step(local,ph,n.body,j!=0,b))candidates.push_back({b,id,n.jumps+j,j!=0,std::min(n.margin,clearance(local,ph,b))});
             }
         }
         if(candidates.empty())break;
@@ -144,6 +153,35 @@ inline bool replace_plan(const Forecast& old,const Forecast& fresh,uint32_t tick
             return std::find(b.begin()+j,b.begin()+j+k+1,uint8_t(1))!=b.begin()+j+k+1;
         }
     }
+    return true;
+}
+// Copy an immutable prefix of the committed route, then search from its
+// future endpoint. The worker never needs to modify the live plan.
+struct Seed {uint64_t session;uint32_t anchor;Path prefix;};
+inline bool make_seed(const Forecast& f,uint32_t tick,unsigned count,Seed& out){
+    if(f.paths.empty()||tick<f.anchor||count==0)return false;
+    const auto& p=f.paths.front();size_t i=tick-f.anchor;
+    if(p.states.size()!=p.inputs.size()+1||i>=p.inputs.size()||count>p.inputs.size()-i)return false;
+    out.session=f.session;out.anchor=tick;
+    out.prefix.states.assign(p.states.begin()+i,p.states.begin()+i+count+1);
+    out.prefix.inputs.assign(p.inputs.begin()+i,p.inputs.begin()+i+count);
+    return true;
+}
+inline bool prepend_seed(Forecast& f,const Seed& seed){
+    const auto& p=seed.prefix;
+    if(p.states.empty()||p.states.size()!=p.inputs.size()+1||f.session!=seed.session||
+       f.anchor!=seed.anchor+p.inputs.size()||!f.depth||f.paths.empty())return false;
+    const auto& b=p.states.back();
+    for(const auto& q:f.paths){
+        if(q.states.empty()||q.states.size()!=q.inputs.size()+1||q.inputs.size()!=f.depth)return false;
+        const auto& a=q.states.front();
+        if(a.p.x!=b.p.x||a.p.y!=b.p.y||a.vy!=b.vy||a.ground!=b.ground)return false;
+    }
+    for(auto& q:f.paths){
+        q.states.insert(q.states.begin(),p.states.begin(),p.states.end()-1);
+        q.inputs.insert(q.inputs.begin(),p.inputs.begin(),p.inputs.end());
+    }
+    f.anchor=seed.anchor;f.depth+=static_cast<unsigned>(p.inputs.size());
     return true;
 }
 inline bool compatible(const Body& a,const Body& b){

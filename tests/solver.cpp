@@ -67,5 +67,24 @@ int main(){
     assert(align_candidate(alt,9,11,valid.states[1]));
     assert(action(alt,9,11,valid.states[1])==Action::Coast);
     assert(!align_candidate(alt,9,11,valid.states[1],2));
-    std::cout<<"Native solver tests passed (including platform and recovery regressions)\n";
+    // Long-horizon result and exact prefix stitching.
+    auto longRoute=solve(empty,p,b,11,0,lookaheadTicks,64,10000);
+    assert(longRoute.depth==lookaheadTicks);
+    Seed seed;
+    assert(make_seed(longRoute,20,prefixTicks,seed));
+    auto future=solve(empty,p,seed.prefix.states.back(),11,20+prefixTicks,300,64,10000);
+    auto wrong=future;wrong.session=12;assert(!prepend_seed(wrong,seed));
+    assert(prepend_seed(future,seed));assert(future.anchor==20&&future.depth==396);
+    assert(future.paths.front().inputs.size()==396&&future.paths.front().states.size()==397);
+    for(size_t i=0;i<future.paths.front().inputs.size();++i){
+        auto& q=future.paths.front();
+        assert(step(empty,p,q.states[i],q.inputs[i],next));
+        assert(compatible(next,q.states[i+1]));
+    }
+    assert(action(future,11,20,seed.prefix.states.front())==Action::Coast);
+    // Wide world with distant objects must produce the same opening route.
+    World distant=w;distant.boxes.push_back({-1000,90,-990,120,true});distant.boxes.push_back({5000,90,5030,120,true});
+    auto sliced=solve(distant,p,b,7,0,180,512,10000);
+    assert(sliced.depth==f.depth&&sliced.paths.front().inputs==f.paths.front().inputs);
+    std::cout<<"Native solver tests passed (including predictive prefix and long horizon)\n";
 }
