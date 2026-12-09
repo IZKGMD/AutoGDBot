@@ -1,4 +1,4 @@
-# AutoGDBot Native v0.7.2 — Stereo Madness milestone 1
+# AutoGDBot Native v0.7.3 — Stereo Madness milestone 1
 
 Install one .geode on Windows GD 2.2091 / Geode 6. In the mod settings enable **Auto-jump (experimental TAS)**, then enter normal or practice mode. Default is trace-only. This stage targets the opening normal-speed cube section, NOT a completed Stereo Madness clear.
 
@@ -16,3 +16,6 @@ Install one .geode on Windows GD 2.2091 / Geode 6. In the mod settings enable **
 4. Full Stereo Madness practice run from start to finish, without checkpoints or human input, verified in actual GD. A successful CI is not evidence of this.
 
 Reference: https://github.com/gdsolver/gdsolver/blob/main/dp/src/dp/speed.hpp (numerical reference only; independent implementation).
+
+### First-spike regression
+The 0.7.2 recording showed a collision at 1.90% and a late jump on attempt 2. v0.7.3 adds a conservative approach margin, standard spike envelope, clearance ordering, protection against postponed committed jumps, more frequent recovery requests and position-aligned rendering. These margins are provisional for the opening single spike, not a proof of triple-spike clearance. Calibration data remains required.

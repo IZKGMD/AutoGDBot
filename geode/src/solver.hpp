@@ -13,13 +13,14 @@ struct Point {float x=0,y=105;};
 struct Box {float l,b,r,t; bool hazard;};
 struct World {std::vector<Box> boxes; bool partial=false;float limit=std::numeric_limits<float>::infinity();};
 struct Body {Point p; float vy=0; bool ground=true;};
-struct Physics {float dx=1.29825044f, gravity=0.054f, jump=2.795f, half=15.f, floor=90.f;};
+struct Physics {float dx=1.29825044f, gravity=0.054f, jump=2.795f, half=15.f, floor=90.f;float approachMargin=10.f, exitMargin=1.f, verticalMargin=2.f;};
 struct Path {std::vector<Body> states;std::vector<uint8_t> inputs;};
 struct Forecast {uint64_t session=0;uint32_t anchor=0;bool partial=false;unsigned depth=0,checked=0;std::vector<Path> paths;};
 inline bool step(const World& world, Physics ph, Body old, bool jump, Body& next){
     next=old;
     if(jump&&old.ground)next.vy=ph.jump;
-    if(!(jump&&old.ground))next.vy=std::max(-3.75f,next.vy-ph.gravity);next.p.x+=ph.dx;next.p.y+=next.vy;next.ground=false;
+    if(!(jump&&old.ground))next.vy=std::max(-3.75f,next.vy-ph.gravity);
+    next.p.x+=ph.dx;next.p.y+=next.vy;next.ground=false;
     if(next.p.x+ph.half>=world.limit)return false;
     float floor=ph.floor;
     if(next.vy<=0){
@@ -33,9 +34,21 @@ inline bool step(const World& world, Physics ph, Body old, bool jump, Body& next
         if(next.p.y-ph.half<=floor){next.p.y=floor+ph.half;next.vy=0;next.ground=true;}
     }
     for(const auto& b:world.boxes){
-        if(next.p.x+ph.half>b.l+.001f&&next.p.x-ph.half<b.r-.001f&&next.p.y+ph.half>b.b+.001f&&next.p.y-ph.half<b.t-.001f)return false;
+        const float left=b.l-(b.hazard?ph.approachMargin:0.f),right=b.r+(b.hazard?ph.exitMargin:0.f),top=b.t+(b.hazard?ph.verticalMargin:0.f);
+        if(next.p.x+ph.half>left+.001f&&next.p.x-ph.half<right-.001f&&next.p.y+ph.half>b.b+.001f&&next.p.y-ph.half<top-.001f)return false;
     }
     return true;
+}
+// Clearance from real hazard rectangles, capped so distant objects do not dominate.
+inline float clearance(const World& world,Physics ph,Body b){
+    float best=32.f;
+    for(const auto& o:world.boxes){
+        if(!o.hazard||o.l>b.p.x+ph.half+32.f||o.r<b.p.x-ph.half-32.f)continue;
+        float x=std::max({0.f,o.l-b.p.x-ph.half,b.p.x-ph.half-o.r});
+        float y=std::max({0.f,o.b-b.p.y-ph.half,b.p.y-ph.half-o.t});
+        best=std::min(best,std::max(x,y));
+    }
+    return best;
 }
 inline uint64_t key(Body b){
     auto y=static_cast<uint32_t>(std::lround(b.p.y*4.f));
@@ -44,10 +57,10 @@ inline uint64_t key(Body b){
 }
 inline Forecast solve(const World& world,Physics ph,Body start,uint64_t session,uint32_t tick,
     unsigned horizon=240,unsigned width=192,unsigned budgetMs=30,const std::atomic<uint64_t>* generation=nullptr,uint64_t expected=0){
-    struct Node {Body body;unsigned parent,jumps;bool jump;};
+    struct Node {Body body;unsigned parent,jumps;bool jump;float margin;};
     Forecast f;f.session=session;f.anchor=tick;f.partial=world.partial;
     horizon=std::clamp(horizon,1u,480u);width=std::clamp(width,1u,512u);
-    std::vector<Node> arena;arena.reserve((horizon+1)*width);arena.push_back({start,0,0,false});
+    std::vector<Node> arena;arena.reserve((horizon+1)*width);arena.push_back({start,0,0,false,32.f});
     std::vector<unsigned> current{0}, next;std::vector<Node> candidates;
     auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(budgetMs);
     for(unsigned depth=0;depth<horizon;++depth){
@@ -58,11 +71,11 @@ inline Forecast solve(const World& world,Physics ph,Body start,uint64_t session,
             const auto& n=arena[id];
             for(unsigned j=0;j<=(n.body.ground?1u:0u);++j){
                 Body b;++f.checked;
-                if(step(world,ph,n.body,j!=0,b))candidates.push_back({b,id,n.jumps+j,j!=0});
+                if(step(world,ph,n.body,j!=0,b))candidates.push_back({b,id,n.jumps+j,j!=0,std::min(n.margin,clearance(world,ph,b))});
             }
         }
         if(candidates.empty())break;
-        std::stable_sort(candidates.begin(),candidates.end(),[](const Node& a,const Node& b){return a.jumps<b.jumps;});
+        std::stable_sort(candidates.begin(),candidates.end(),[](const Node& a,const Node& b){if(a.jumps!=b.jumps)return a.jumps<b.jumps;return a.margin>b.margin;});
         std::unordered_set<uint64_t> seen;next.clear();
         for(const auto& n:candidates){
             if(!seen.insert(key(n.body)).second)continue;
@@ -88,6 +101,25 @@ inline Action action(const Forecast& f,uint64_t session,uint32_t tick,const Body
     if(std::abs(a.p.x-b.p.x)>1.5f||std::abs(a.p.y-b.p.y)>2.f||std::abs(a.vy-b.vy)>.25f||a.ground!=b.ground)return Action::Diverged;
     if(p.inputs[i]&&!b.ground)return Action::Diverged;
     return p.inputs[i]?Action::Jump:Action::Coast;
+}
+// Preserve an imminent committed jump across rolling re-plans. Otherwise a
+// succession of equally valid forecasts can move the jump one tick later forever.
+inline bool replace_plan(const Forecast& old,const Forecast& fresh,uint32_t tick,bool grounded){
+    if(old.session!=fresh.session||old.paths.empty()||tick<old.anchor||tick>=old.anchor+old.depth)return true;
+    if(fresh.paths.empty()||fresh.anchor+fresh.depth<=old.anchor+old.depth)return false;
+    const auto& a=old.paths.front().inputs;const auto& b=fresh.paths.front().inputs;
+    if(tick<fresh.anchor)return false;
+    size_t i=tick-old.anchor,j=tick-fresh.anchor;
+    if(i>=a.size()||j>=b.size())return false;
+    if(!grounded)return false;
+    for(size_t k=0;k<48&&i+k<a.size();++k){
+        if(a[i+k]){
+            // The imminent press must not move later, even if a new plan is longer.
+            if(j+k>=b.size())return false;
+            return std::find(b.begin()+j,b.begin()+j+k+1,uint8_t(1))!=b.begin()+j+k+1;
+        }
+    }
+    return true;
 }
 inline bool compatible(const Body& a,const Body& b){
     return std::abs(a.p.x-b.p.x)<2.f&&std::abs(a.p.y-b.p.y)<2.f&&std::abs(a.vy-b.vy)<.2f&&a.ground==b.ground;

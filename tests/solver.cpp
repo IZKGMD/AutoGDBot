@@ -25,5 +25,20 @@ int main(){
     assert(limited.depth<180);
     assert(limited.paths.front().states.back().p.x+p.half<portal.limit);
     assert(std::find(path.inputs.begin(),path.inputs.end(),1)!=path.inputs.end());
+    // Regression: a normal spike must be approached with a positive takeoff buffer.
+    World spike;spike.boxes.push_back({145,90,175,120,true});
+    auto safe=solve(spike,p,b,3,0,220,512,10000);
+    assert(safe.depth==220);
+    auto& sp=safe.paths.front();
+    auto first=std::find(sp.inputs.begin(),sp.inputs.end(),uint8_t(1));
+    assert(first!=sp.inputs.end());
+    auto at=static_cast<size_t>(first-sp.inputs.begin());
+    assert(sp.states[at].p.x<=115.f);
+    // Replanning regression: a longer route may not postpone an imminent press.
+    Forecast old;old.session=3;old.anchor=0;old.depth=100;old.paths.resize(1);old.paths[0].inputs.resize(100);old.paths[0].inputs[30]=1;
+    Forecast fresh=old;fresh.depth=120;fresh.paths[0].inputs.resize(120);fresh.paths[0].inputs[30]=0;fresh.paths[0].inputs[40]=1;
+    assert(!replace_plan(old,fresh,20,true));
+    fresh.paths[0].inputs[25]=1;assert(replace_plan(old,fresh,20,true));
+    assert(!replace_plan(old,fresh,20,false));
     std::cout<<"Native solver tests passed\n";
 }

@@ -65,7 +65,13 @@ agd::World collect(GJBaseGameLayer* l,float x,float dx){
         if(type!=0&&type!=2&&type!=47){w.partial=true;auto r=o->getObjectRect();if(ox>=x-15.f)w.limit=std::min(w.limit,r.origin.x);continue;}
         auto r=o->getObjectRect();
         if(r.size.width<=0||r.size.height<=0)continue;
-        w.boxes.push_back({r.origin.x,r.origin.y,r.origin.x+r.size.width,r.origin.y+r.size.height,type!=0});
+        // Stereo Madness's standard spike: the visual 30-unit envelope is
+        // a conservative supplement to the engine's smaller collision rect.
+        if(id==8&&type==2){
+            const float oy=o->getPositionY();
+            w.boxes.push_back({std::min(r.origin.x,ox-15.f),std::min(r.origin.y,oy-15.f),
+                std::max(r.origin.x+r.size.width,ox+15.f),std::max(r.origin.y+r.size.height,oy+15.f),true});
+        }else w.boxes.push_back({r.origin.x,r.origin.y,r.origin.x+r.size.width,r.origin.y+r.size.height,type!=0});
         if(w.boxes.size()>=4096){w.partial=true;break;}
     }
     return w;
@@ -88,19 +94,20 @@ void sample(GJBaseGameLayer* l,float dt){
     if(auto f=session.worker->poll();f&&f->session==session.id){
         auto action=agd::action(*f,session.id,session.tick,session.observed);
         if((action==agd::Action::Coast||action==agd::Action::Jump)&&f->depth>=24){
-            if(!session.plan||session.plan->anchor+session.plan->depth< f->anchor+f->depth)
+            if(!session.plan||agd::replace_plan(*session.plan,*f,session.tick,session.observed.ground))
                 session.plan=*f;
         }
         session.forecast=std::move(f);
     }
     const bool drive=Mod::get()->getSettingValue<bool>("autoplay");
     auto action=session.plan?agd::action(*session.plan,session.id,session.tick,session.observed):agd::Action::Wait;
-    if(action==agd::Action::Diverged){++session.divergences;session.plan.reset();}
+    if(action==agd::Action::Diverged||action==agd::Action::Wait){if(action==agd::Action::Diverged)++session.divergences;session.plan.reset();}
     const bool jump=drive&&action==agd::Action::Jump&&p->m_isOnGround;
     // One-tick pulse, always release on next tick. No action without an aligned plan.
     if(session.held)releaseBotButton(l);
     if(jump){l->handleButton(true,1,true);session.held=true;++session.jumps;}
-    if(session.tick%12==0){
+    if(session.tick%12==0||(!session.plan&&session.tick-session.lastRequest>=6)){
+        session.lastRequest=session.tick;
         auto world=collect(l,x,session.dx);session.partial=world.partial;
         agd::Physics ph;ph.dx=session.dx;
         session.worker->submit({std::move(world),ph,session.observed,session.id,session.tick,0});
@@ -112,7 +119,7 @@ void sample(GJBaseGameLayer* l,float dt){
         }
         if(session.telemetry){
             session.telemetry<<session.id<<','<<session.tick<<','<<dt<<','<<x<<','<<y<<','<<p->m_yVelocity<<','<<session.observed.vy<<','<<p->m_isOnGround<<','<<jump<<','<<static_cast<int>(action)<<','<<session.divergences<<'\n';
-            if(session.tick%120==0)session.telemetry.flush();
+            if(session.tick%60==0||jump||action==agd::Action::Diverged)session.telemetry.flush();
         }
     }
     ++session.tick;
@@ -125,24 +132,26 @@ void render(GJBaseGameLayer* l){
     auto* label=static_cast<CCLabelBMFont*>(pl->getChildByTag(hudTag));
     if(!Mod::get()->getSettingValue<bool>("enabled")){if(label)label->setVisible(false);return;}
     if(!label){
-        label=CCLabelBMFont::create("AutoGDBot","bigFont.fnt");label->setScale(.28f);label->setAnchorPoint({0,1});
-        auto size=CCDirector::sharedDirector()->getWinSize();label->setPosition({8,size.height-8});pl->addChild(label,1000,hudTag);
+        label=CCLabelBMFont::create("AutoGDBot","bigFont.fnt");label->setScale(.23f);label->setAnchorPoint({0,1});
+        auto size=CCDirector::sharedDirector()->getWinSize();label->setPosition({8,size.height-24});pl->addChild(label,1000,hudTag);
     }
     label->setVisible(true);
-    if(!active(l)){label->setString("AutoGDBot | unsupported mode");return;}
-    if(!session.forecast||session.forecast->session!=session.id||session.tick-session.forecast->anchor>72){label->setString("AutoGDBot | calculating...");return;}
+    if(!active(l)){label->setString(p->m_isDead?"AutoGDBot | collision":"AutoGDBot | unsupported mode");return;}
+    if(!session.plan&&(!session.forecast||session.forecast->session!=session.id||session.tick-session.forecast->anchor>72)){label->setString("AutoGDBot | calculating...");return;}
     const auto& f=session.plan?*session.plan:*session.forecast;char text[200];
-    std::snprintf(text,sizeof(text),"AGD v0.7.2 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
+    std::snprintf(text,sizeof(text),"AGD v0.7.3 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
     label->setString(text);
     if(!node){node=CCDrawNode::create();parent->addChild(node,1000,traceTag);}
     for(size_t j=0;j<std::min<size_t>(1,f.paths.size());++j){
         const auto& path=f.paths[j].states;
         const auto color=f.partial?ccColor4F{1.f,.75f,.25f,.9f}:ccColor4F{.3f,1.f,.55f,.95f};
-        const size_t start=session.tick>f.anchor?session.tick-f.anchor-1:0;
-        if(start>=path.size())continue;
-        if(std::abs(path[start].p.x-p->getPositionX())>4.f||std::abs(path[start].p.y-p->getPositionY())>6.f)continue;
+        if(path.empty())continue;
+        const auto it=std::lower_bound(path.begin(),path.end(),p->getPositionX(),[](const agd::Body& b,float x){return b.p.x<x;});
+        if(it==path.end())continue;
+        const size_t start=static_cast<size_t>(it-path.begin());
+        if(std::abs(path[start].p.x-p->getPositionX())>3.f||std::abs(path[start].p.y-p->getPositionY())>4.f)continue;
         CCPoint prev{p->getPositionX(),p->getPositionY()};
-        for(size_t i=start+1;i<path.size();++i){
+        for(size_t i=std::max<size_t>(1,start);i<path.size();++i){
             CCPoint next{path[i].p.x,path[i].p.y};
             node->drawSegment(prev,next,.65f,color);prev=next;
             if(f.paths[j].inputs[i-1])node->drawDot({path[i-1].p.x,path[i-1].p.y},2.1f,{1.f,.85f,.25f,1.f});
@@ -155,7 +164,7 @@ class $modify(AGDPlayLayer,PlayLayer){
         if(!PlayLayer::init(level,dontCreateObjects))return false;
         session.reset();return true;
     }
-    void resetLevel(){releaseBotButton(this);session.reset();PlayLayer::resetLevel();}
+    void resetLevel(){releaseBotButton(this);if(session.telemetry)session.telemetry.flush();session.reset();PlayLayer::resetLevel();}
     void onExit(){releaseBotButton(this);session.close();PlayLayer::onExit();}
 };
 class $modify(AGDGameLayer,GJBaseGameLayer){
