@@ -2,6 +2,7 @@ use std::{collections::{BTreeMap, HashSet, VecDeque}, io::Read, sync::Arc};
 use rayon::prelude::*;
 pub mod worker;
 pub mod live;
+pub mod bot;
 use base64::{engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD, STANDARD, STANDARD_NO_PAD}, Engine};
 
 pub const HZ: u32 = 240;

@@ -1,9 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::{path::Path, sync::Arc, time::{Duration,Instant}};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use gdlvl_solver::{Level,Kind,Physics,Point,Status,HZ,worker::{Worker,Snapshot},live::{Feed,Predictor,Observation,Forecast}};
+use gdlvl_solver::{Level,Kind,Physics,Point,Status,HZ,worker::{Worker,Snapshot},live::{Feed,Predictor,Observation,Forecast},bot::{SimBot,BotStatus}};
 
 struct App {
+    bot:Option<SimBot>,bot_paused:bool,
     feed:Option<Feed>, predictor:Option<Predictor>, observation:Option<(Observation,Instant)>, forecast:Option<Forecast>, submitted:Option<(u64,u32)>, live_at:Instant, horizon:u32,
     level:Arc<Level>, solver:Snapshot, worker:Worker, params:Physics, beam:usize, running:bool,
     speed:usize, zoom:f32, follow:bool, camera:f32, cam_y:f32, show_dead:bool,
@@ -15,9 +16,10 @@ impl App {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let level=Arc::new(Level::demo());let params=Physics::default();
         let (worker,solver)=Worker::new(level.clone(),params,256);
-        Self{feed:None,predictor:None,observation:None,forecast:None,submitted:None,live_at:Instant::now(),horizon:240,level,solver,worker,params,beam:256,running:false,speed:32,zoom:1.,follow:true,camera:0.,cam_y:0.,show_dead:true,source:String::new(),path:String::new(),message:String::new(),name:"Built-in demo".into(),full:vec![],replaying:false,replay_tick:0.,last:Instant::now(),rate_at:Instant::now(),rate_checked:0,rate:0.}
+        Self{bot:None,bot_paused:false,feed:None,predictor:None,observation:None,forecast:None,submitted:None,live_at:Instant::now(),horizon:240,level,solver,worker,params,beam:256,running:false,speed:32,zoom:1.,follow:true,camera:0.,cam_y:0.,show_dead:true,source:String::new(),path:String::new(),message:String::new(),name:"Built-in demo".into(),full:vec![],replaying:false,replay_tick:0.,last:Instant::now(),rate_at:Instant::now(),rate_checked:0,rate:0.}
     }
     fn reset(&mut self) {
+        self.bot=None;self.bot_paused=false;
         self.feed=None;self.predictor=None;self.observation=None;self.forecast=None;self.submitted=None;
         (self.worker,self.solver)=Worker::new(self.level.clone(),self.params,self.beam);self.running=false;self.full.clear();self.replaying=false;self.replay_tick=0.;self.camera=0.;self.cam_y=0.;self.rate_checked=0;self.rate=0.;self.rate_at=Instant::now();self.message.clear();
     }
@@ -45,6 +47,13 @@ impl App {
             }
             Ok(None)=>{},
             Err(e)=>{self.running=false;self.message=e;}
+        }
+    }
+    fn start_bot(&mut self){
+        self.reset();
+        match SimBot::new(self.level.clone(),self.params,self.horizon.max(480),self.beam){
+            Ok(bot)=>{self.bot=Some(bot);self.follow=true;},
+            Err(e)=>self.message=e,
         }
     }
     fn toggle_live(&mut self) {
@@ -84,16 +93,31 @@ impl eframe::App for App {
         for f in dropped {if let Some(path)=f.path {self.load_path(&path);} else if let Some(bytes)=f.bytes {match std::str::from_utf8(&bytes) {Ok(t)=>self.load(t,&f.name),Err(e)=>self.message=e.to_string()}}}
         self.poll_worker();
         self.update_live();
+        if !self.bot_paused {if let Some(bot)=&mut self.bot {bot.update(dt);}}
         if self.running && !self.worker.pending() {self.request(self.speed);}
         if self.rate_at.elapsed()>=Duration::from_millis(500) {
             self.rate=self.solver.checked.saturating_sub(self.rate_checked) as f64/self.rate_at.elapsed().as_secs_f64();self.rate_checked=self.solver.checked;self.rate_at=Instant::now();
         }
         if self.replaying {self.replay_tick=(self.replay_tick+dt*HZ as f32).min(self.full.len().saturating_sub(1) as f32);if self.replay_tick>=self.full.len().saturating_sub(1) as f32 {self.replaying=false;}}
         egui::TopBottomPanel::top("top").show(ctx,|ui| {
-            ui.horizontal(|ui|{ui.heading("GDLVL / TRACE LAB");ui.label("v0.3  ·  live forecast");ui.separator();ui.label(&self.name);});
+            ui.horizontal(|ui|{ui.heading("GDLVL / TRACE LAB");ui.label("v0.4  ·  closed-loop bot");ui.separator();ui.label(&self.name);});
         });
         egui::SidePanel::left("controls").resizable(true).default_width(290.).show(ctx,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|{
+                ui.heading("Auto Bot / local TAS");
+                ui.horizontal(|ui|{
+                    if ui.button("Start bot").clicked(){self.start_bot();}
+                    if ui.add_enabled(self.bot.is_some(),egui::Button::new(if self.bot_paused{"Resume"}else{"Pause"})).clicked(){self.bot_paused=!self.bot_paused;}
+                    if ui.add_enabled(self.bot.is_some(),egui::Button::new("Stop")).clicked(){self.reset();}
+                });
+                if let Some(b)=&self.bot {
+                    ui.label(format!("{:?} | tick {} | {:.1}%",b.status,b.observation.tick,(100.*b.observation.body.p.x/self.level.finish).clamp(0.,100.)));
+                    ui.label(format!("Replans {} | jumps {} | divergences {}",b.replans,b.jumps.len(),b.divergence));
+                    if let Some(p)=&b.plan {ui.label(format!("Verified model lookahead: {} ticks",p.remaining(b.observation.tick)));}
+                    if !b.message.is_empty(){ui.label(&b.message);}
+                    ui.label("Local simulator; waits if no verified input is available.");
+                }
+                ui.separator();
                 ui.heading("Live Forecast (experimental)");
                 if ui.button(if self.feed.is_some(){"Stop live feed"}else{"Listen on localhost :39771"}).clicked(){self.toggle_live();}
                 ui.add(egui::Slider::new(&mut self.horizon,60..=1200).text("lookahead ticks"));
@@ -105,14 +129,14 @@ impl eframe::App for App {
                 ui.separator();
                 ui.heading("Solver");
                 ui.horizontal(|ui|{
-                    let can=self.feed.is_none() && self.solver.status==Status::Searching;
+                    let can=self.bot.is_none() && self.feed.is_none() && self.solver.status==Status::Searching;
                     if ui.add_enabled(can,egui::Button::new(if self.running{"Pause"}else{"Run"})).clicked(){self.running=!self.running;}
                     if ui.add_enabled(can && !self.running && !self.worker.pending(),egui::Button::new("Step")).clicked(){self.request(1);}
                     if ui.button("Reset").clicked(){self.reset();}
                 });
                 ui.add(egui::Slider::new(&mut self.speed,1..=512).logarithmic(true).text("ticks / worker batch"));
                 let mut changed=false;
-                ui.add_enabled_ui(!self.running,|ui|{
+                ui.add_enabled_ui(!self.running && self.bot.is_none(),|ui|{
                     changed|=ui.add(egui::Slider::new(&mut self.beam,32..=1024).logarithmic(true).text("beam width")).changed();
                     ui.collapsing("Physics calibration",|ui|{
                         changed|=ui.add(egui::Slider::new(&mut self.params.speed,200.0..=500.0).text("speed")).changed();
@@ -165,7 +189,7 @@ impl eframe::App for App {
             if response.dragged(){let delta=ctx.input(|i|i.pointer.delta());self.follow=false;self.camera-=delta.x/self.zoom;self.cam_y+=delta.y/self.zoom;}
             if response.hovered(){let scroll=ctx.input(|i|i.smooth_scroll_delta.y);if scroll!=0.{self.zoom=(self.zoom*(scroll*0.002).exp()).clamp(0.001,4.);}}
             let shown=self.full.get(self.replay_tick as usize).copied();
-            if self.follow {let x=if let Some((o,_))=self.observation {o.body.p.x}else if self.replaying {shown.map(|p|p.x).unwrap_or(self.solver.x())}else{self.solver.x()};self.camera=(x-rect.width()*0.37/self.zoom).max(-35.);}
+            if self.follow {let x=if let Some(b)=&self.bot {b.observation.body.p.x}else if let Some((o,_))=self.observation {o.body.p.x}else if self.replaying {shown.map(|p|p.x).unwrap_or(self.solver.x())}else{self.solver.x()};self.camera=(x-rect.width()*0.37/self.zoom).max(-35.);}
             let z=self.zoom;let ground=rect.bottom()-rect.height()*0.25+self.cam_y*z;
             let project=|p:Point|Pos2::new(rect.left()+(p.x-self.camera)*z,ground-p.y*z);
             let left=self.camera;let right=left+rect.width()/z;
@@ -197,12 +221,24 @@ impl eframe::App for App {
                 }
                 if self.show_dead {for t in &f.snapshot.dead {draw(t.iter().map(|&p|project(p)).collect(),Stroke::new(1.,Color32::from_rgba_unmultiplied(255,77,91,55)));}}
             }
-            let player=if let Some((o,_))=self.observation{Some(o.body.p)}else if self.replaying || !self.full.is_empty(){shown}else{self.solver.frontier.first().map(|c|c.body.p)};
+            if let Some(b)=&self.bot{
+                if let Some(f)=&b.forecast {
+                    for c in &f.snapshot.frontier {draw(c.trail.iter().map(|&p|project(p)).collect(),Stroke::new(1.,Color32::from_rgba_unmultiplied(68,181,255,90)));}
+                    if self.show_dead {for t in &f.snapshot.dead {draw(t.iter().map(|&p|project(p)).collect(),Stroke::new(1.,Color32::from_rgba_unmultiplied(255,77,91,55)));}}
+                }
+                if let Some(p)=&b.plan{
+                    let start=b.observation.tick.saturating_sub(p.start) as usize;
+                    draw(p.states.iter().skip(start).map(|s|project(s.p)).collect(),Stroke::new(2.,Color32::LIGHT_GREEN));
+                    for &j in &p.jumps {if j>=b.observation.tick {if let Some(s)=p.states.get((j-p.start) as usize){painter.circle_filled(project(s.p),3.,Color32::GOLD);}}}
+                }
+                draw(b.history.iter().map(|&p|project(p)).collect(),Stroke::new(2.,Color32::from_rgb(180,120,255)));
+            }
+            let player=if let Some(b)=&self.bot {Some(b.observation.body.p)}else if let Some((o,_))=self.observation{Some(o.body.p)}else if self.replaying || !self.full.is_empty(){shown}else{self.solver.frontier.first().map(|c|c.body.p)};
             if let Some(p)=player{let r=Rect::from_center_size(project(p),Vec2::splat(self.solver.physics.half*2.*z));painter.rect_filled(r,2.,Color32::from_rgb(77,204,220));painter.rect_stroke(r,2.,Stroke::new(1.,Color32::WHITE),StrokeKind::Inside);}
             let fx=project(Point{x:self.level.finish,y:0.}).x;painter.line_segment([Pos2::new(fx,rect.top()),Pos2::new(fx,rect.bottom())],Stroke::new(2.,Color32::LIGHT_GREEN));
-            painter.text(rect.left_top()+Vec2::new(12.,10.),egui::Align2::LEFT_TOP,"BLUE candidate   RED collision   GREEN verified model route   GOLD jump",egui::FontId::monospace(12.),Color32::LIGHT_GRAY);
+            painter.text(rect.left_top()+Vec2::new(12.,10.),egui::Align2::LEFT_TOP,"BLUE candidate   RED collision   GREEN verified model route   GOLD jump   PURPLE driven",egui::FontId::monospace(12.),Color32::LIGHT_GRAY);
         });
-        if self.running || self.replaying || self.worker.pending() || self.feed.is_some() {ctx.request_repaint_after(Duration::from_millis(8));}
+        if self.running || self.replaying || self.worker.pending() || self.feed.is_some() || self.bot.as_ref().is_some_and(|b|!self.bot_paused && !matches!(b.status,BotStatus::Finished|BotStatus::Stalled)) {ctx.request_repaint_after(Duration::from_millis(8));}
     }
 }
 fn main()->eframe::Result<()> {
