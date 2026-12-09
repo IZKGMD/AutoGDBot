@@ -40,5 +40,17 @@ int main(){
     assert(!replace_plan(old,fresh,20,true));
     fresh.paths[0].inputs[25]=1;assert(replace_plan(old,fresh,20,true));
     assert(!replace_plan(old,fresh,20,false));
-    std::cout<<"Native solver tests passed\n";
+    // Recorded Stereo Madness jump, attempts 21 and 23: ticks 382..390.
+    // Measured y is rounded to 0.001 in the original CSV.
+    const float ys[]={107.467f,109.885f,112.255f,114.576f,116.848f,119.072f,121.248f,123.374f};
+    const float vs[]={2.4669f,2.4183f,2.3697f,2.3211f,2.2725f,2.2239f,2.1753f,2.1267f};
+    Body live{{495.931f,105.f},0.f,true};
+    for(size_t i=0;i<8;++i){
+        assert(step(empty,p,live,i==0,next));assert(!next.ground);
+        assert(std::abs(next.p.y-ys[i])<.001f);
+        assert(std::abs(next.vy-vs[i])<.00001f);
+        assert(std::abs(next.p.x-(495.931f+(i+1)*normalDx))<.001f);
+        live=next;
+    }
+    std::cout<<"Native solver tests passed (including measured Stereo Madness arc)\n";
 }

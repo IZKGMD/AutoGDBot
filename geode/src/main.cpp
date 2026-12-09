@@ -86,9 +86,12 @@ void sample(GJBaseGameLayer* l,float dt){
     if(session.previous){
         float delta=x-session.lastX;
         if(delta<-.01f||delta>10.f){releaseBotButton(l);session.reset();}
-        else if(delta>.001f)session.dx=delta;
+        else if(delta>.001f)session.dx=std::abs(delta-agd::normalDx)<.005f?agd::normalDx:delta;
     }
-    session.observed={{x,y},p->m_isOnGround?0.f:(session.previous?y-session.lastY:0.f),p->m_isOnGround};
+    const float rawVy=static_cast<float>(p->m_yVelocity);
+    const bool grounded=p->m_isOnGround;
+    const float measuredDy=session.previous?y-session.lastY:0.f;
+    session.observed={{x,y},grounded?0.f:rawVy*agd::velocityScale,grounded};
     session.lastX=x;session.lastY=y;session.previous=true;
     if(!session.worker)session.worker=std::make_unique<Worker>();
     if(auto f=session.worker->poll();f&&f->session==session.id){
@@ -118,7 +121,7 @@ void sample(GJBaseGameLayer* l,float dt){
             if(session.telemetry)session.telemetry<<"session,tick,dt,x,y,raw_vy,delta_y,ground,jump,decision,divergences\n";
         }
         if(session.telemetry){
-            session.telemetry<<session.id<<','<<session.tick<<','<<dt<<','<<x<<','<<y<<','<<p->m_yVelocity<<','<<session.observed.vy<<','<<p->m_isOnGround<<','<<jump<<','<<static_cast<int>(action)<<','<<session.divergences<<'\n';
+            session.telemetry<<session.id<<','<<session.tick<<','<<dt<<','<<x<<','<<y<<','<<rawVy<<','<<measuredDy<<','<<grounded<<','<<jump<<','<<static_cast<int>(action)<<','<<session.divergences<<'\n';
             if(session.tick%60==0||jump||action==agd::Action::Diverged)session.telemetry.flush();
         }
     }
@@ -139,7 +142,7 @@ void render(GJBaseGameLayer* l){
     if(!active(l)){label->setString(p->m_isDead?"AutoGDBot | collision":"AutoGDBot | unsupported mode");return;}
     if(!session.plan&&(!session.forecast||session.forecast->session!=session.id||session.tick-session.forecast->anchor>72)){label->setString("AutoGDBot | calculating...");return;}
     const auto& f=session.plan?*session.plan:*session.forecast;char text[200];
-    std::snprintf(text,sizeof(text),"AGD v0.7.3 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
+    std::snprintf(text,sizeof(text),"AGD v0.7.4 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
     label->setString(text);
     if(!node){node=CCDrawNode::create();parent->addChild(node,1000,traceTag);}
     for(size_t j=0;j<std::min<size_t>(1,f.paths.size());++j){

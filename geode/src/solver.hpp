@@ -13,13 +13,16 @@ struct Point {float x=0,y=105;};
 struct Box {float l,b,r,t; bool hazard;};
 struct World {std::vector<Box> boxes; bool partial=false;float limit=std::numeric_limits<float>::infinity();};
 struct Body {Point p; float vy=0; bool ground=true;};
-struct Physics {float dx=1.29825044f, gravity=0.054f, jump=2.795f, half=15.f, floor=90.f;float approachMargin=10.f, exitMargin=1.f, verticalMargin=2.f;};
+// Stereo Madness 1x calibration: two attempts, eight observed airborne ticks.
+// Engine raw velocity is converted to world delta with 0.225, not 0.25.
+constexpr float normalDx=1.29825044f, velocityScale=.225f;
+struct Physics {float dx=normalDx, gravity=.216f*velocityScale, jump=11.180f*velocityScale, half=15.f, floor=90.f;float approachMargin=10.f, exitMargin=1.f, verticalMargin=2.f;};
 struct Path {std::vector<Body> states;std::vector<uint8_t> inputs;};
 struct Forecast {uint64_t session=0;uint32_t anchor=0;bool partial=false;unsigned depth=0,checked=0;std::vector<Path> paths;};
 inline bool step(const World& world, Physics ph, Body old, bool jump, Body& next){
     next=old;
     if(jump&&old.ground)next.vy=ph.jump;
-    if(!(jump&&old.ground))next.vy=std::max(-3.75f,next.vy-ph.gravity);
+    next.vy=std::max(-15.f*velocityScale,next.vy-ph.gravity);
     next.p.x+=ph.dx;next.p.y+=next.vy;next.ground=false;
     if(next.p.x+ph.half>=world.limit)return false;
     float floor=ph.floor;

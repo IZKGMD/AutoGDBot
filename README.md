@@ -1,11 +1,11 @@
-# AutoGDBot Native v0.7.3 — Stereo Madness milestone 1
+# AutoGDBot Native v0.7.4 — Stereo Madness milestone 1
 
 Install one .geode on Windows GD 2.2091 / Geode 6. In the mod settings enable **Auto-jump (experimental TAS)**, then enter normal or practice mode. Default is trace-only. This stage targets the opening normal-speed cube section, NOT a completed Stereo Madness clear.
 
 - One main trace with gold press markers. Draw only when aligned with observed player.
 - Tick-indexed plan, checks x/y/vertical delta/ground state before each press; stale and divergent routes cannot drive. One-tick jump pulses, released on next tick or reset/exit.
 - Stop prediction before unmodeled gameplay objects. Known cosmetic color controls ignored.
-- Normal-speed model starts from documented reference values 1.29825044 px/tick, raw jump 11.180 and gravity 0.216, with provisional 0.25 conversion to position delta. Actual tick phase, collision boxes and calibration remain unverified in-game.
+- Normal-speed model starts from documented reference values 1.29825044 px/tick, raw jump 11.180 and gravity 0.216, with measured 0.225 conversion to position delta and gravity applied on the first jump tick. Actual tick phase, collision boxes and calibration remain unverified in-game.
 - Calibration CSV in Windows temporary directory: autogdbot-stereo-trace.csv. Contains pre-step tick, hook dt, x/y, raw game velocity, measured delta-y, grounded, issued jump and drift count. No external process, no network.
 - The model uses approximate static AABB geometry. No ship, portals, pads, or full-level proof. Normal and practice modes both support traces and opt-in automated input. Normal mode may record progress; automated runs must not be presented as legitimate completions.
 
@@ -19,3 +19,6 @@ Reference: https://github.com/gdsolver/gdsolver/blob/main/dp/src/dp/speed.hpp (n
 
 ### First-spike regression
 The 0.7.2 recording showed a collision at 1.90% and a late jump on attempt 2. v0.7.3 adds a conservative approach margin, standard spike envelope, clearance ordering, protection against postponed committed jumps, more frequent recovery requests and position-aligned rendering. These margins are provisional for the opening single spike, not a proof of triple-spike clearance. Calibration data remains required.
+
+### Measured calibration (v0.7.4)
+User-provided CSV: two identical attempts, 391 samples each. Input at tick 382, x=495.931, first airborne sample tick 383. Raw 10.964 becomes delta-y 2.4669; each subsequent sample falls by 0.0486. All eight airborne samples have raw velocity times 0.225. Original prediction 2.795 on the first tick exceeded observed velocity by 0.3281 and triggered divergence immediately. New core regression checks all eight y and vy values. Diagnostic CSV now consistently records pre-input state; stable normal-speed dx is retained rather than re-estimated from rounded coordinate differences. Descending/landing/ship behavior still needs actual game samples.
