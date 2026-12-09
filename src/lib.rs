@@ -1,6 +1,7 @@
 use std::{collections::{BTreeMap, HashSet, VecDeque}, io::Read, sync::Arc};
 use rayon::prelude::*;
 pub mod worker;
+pub mod live;
 use base64::{engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD, STANDARD, STANDARD_NO_PAD}, Engine};
 
 pub const HZ: u32 = 240;
@@ -140,15 +141,18 @@ pub enum Status { Searching, Found, Exhausted, Limit }
 pub struct Solver {
     pub tick:u32,pub checked:u64,pub crashes:u64,pub pruned:u64,pub frontier:Vec<Candidate>,pub dead:VecDeque<VecDeque<Point>>,pub status:Status,
     pub width:usize,pub physics:Physics,pub solution:Option<Vec<u32>>,
+    anchor_tick:u32, quantized:bool,
 }
 impl Solver {
     pub fn new(physics:Physics,width:usize)->Self {
-        let b=Body::start(physics);
-        Self{tick:0,checked:0,crashes:0,pruned:0,frontier:vec![Candidate{body:b,jumps:Arc::new(vec![]),trail:VecDeque::from([b.p])}],dead:VecDeque::new(),status:Status::Searching,width:width.max(1),physics,solution:None}
+        Self::from_anchor(physics,width,0,Body::start(physics),false)
+    }
+    pub fn from_anchor(physics:Physics,width:usize,tick:u32,b:Body,quantized:bool)->Self {
+        Self{tick,checked:0,crashes:0,pruned:0,frontier:vec![Candidate{body:b,jumps:Arc::new(vec![]),trail:VecDeque::from([b.p])}],dead:VecDeque::new(),status:Status::Searching,width:width.max(1),physics,solution:None,anchor_tick:tick,quantized}
     }
     pub fn advance(&mut self,level:&Level) {
         if self.status!=Status::Searching {return;}
-        if self.tick>=MAX_TICKS {self.status=Status::Limit;return;}
+        if self.tick==u32::MAX || self.tick.saturating_sub(self.anchor_tick)>=MAX_TICKS {self.status=Status::Limit;return;}
         let old=std::mem::take(&mut self.frontier);
         let tick=self.tick;
         let physics=self.physics;
@@ -183,7 +187,12 @@ impl Solver {
         next.sort_by(|a,b|a.jumps.len().cmp(&b.jumps.len()).then_with(||a.body.p.y.total_cmp(&b.body.p.y)).then_with(||a.body.vy.total_cmp(&b.body.vy)));
         let mut seen=HashSet::new(); let before=next.len();
         // All states in a layer share x; exact float bits preserve distinct vertical states.
-        next.retain(|c|seen.insert((c.body.p.y.to_bits(),c.body.vy.to_bits(),c.body.grounded)));
+        if self.quantized {
+            // Keep actual states intact; only the lookup key is quantized.
+            next.retain(|c|seen.insert(((c.body.p.y*4.).round().to_bits(),(c.body.vy*0.25).round().to_bits(),c.body.grounded)));
+        } else {
+            next.retain(|c|seen.insert((c.body.p.y.to_bits(),c.body.vy.to_bits(),c.body.grounded)));
+        }
         next.truncate(self.width);self.pruned+=(before-next.len()) as u64;
         if let Some(best)=next.first() {
             if best.body.p.x>=level.finish {self.solution=Some(best.jumps.as_ref().clone());self.status=Status::Found;}

@@ -1,4 +1,4 @@
-# GDLVL Solver / Trace Lab — v0.2
+# GDLVL Solver / Trace Lab — v0.3
 
 Экспериментальный офлайн-сольвер Geometry Dash на Rust с нативным окном egui/eframe, без Electron. Не подключается к игровому процессу и не управляет игрой.
 
@@ -44,3 +44,9 @@
 - Параллельное вычисление ветвей, детерминированное объединение.
 - Коллизия с верхом блока проверяется в момент пересечения высоты, а не только в конце тика.
 - Проверка входных таймингов replay, тесты фонового worker и детерминизма. Точная физика игрового клиента ещё не подтверждена.
+
+## Live Forecast (v0.3)
+
+Experimental Cube-only telemetry mode. Load the matching level, click **Listen on localhost :39771**. Local UDP packets use `AGD1,session,tick,x,y,vy,grounded` (ASCII, one observation per datagram, monotonically increasing session ID and tick, grounded 0/1). Coordinates and velocity use the model's units; tick rate is 240 Hz. Session IDs must increase on restart. The UI coalesces samples and re-anchors up to 10 times/s. Latest-job-wins worker, rolling 60–1200 tick horizon, quantized dedupe (actual states unchanged), bounded snapshots. Gray traces are stale. A horizon is not a solved level. This is a local read-only interface, not a completed Geode integration or game-verified route. Run `python examples/live_demo.py` with the built-in demo level to exercise synthetic telemetry; the sender intentionally does not read or control GD.
+
+Architecture reference: [gdsolver/gdsolver](https://github.com/gdsolver/gdsolver/tree/cbf5010b5a039d5335823153168fa9ae39f4f982) (MIT), particularly docs/ARCHITECTURE.md. Independently implemented Rust forecast; no upstream code copied. Actual Geode telemetry, measured physics, press/release, and game-verified repair loop are pending.

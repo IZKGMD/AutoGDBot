@@ -1,9 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::{path::Path, sync::Arc, time::{Duration,Instant}};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use gdlvl_solver::{Level,Kind,Physics,Point,Status,HZ,worker::{Worker,Snapshot}};
+use gdlvl_solver::{Level,Kind,Physics,Point,Status,HZ,worker::{Worker,Snapshot},live::{Feed,Predictor,Observation,Forecast}};
 
 struct App {
+    feed:Option<Feed>, predictor:Option<Predictor>, observation:Option<(Observation,Instant)>, forecast:Option<Forecast>, submitted:Option<(u64,u32)>, live_at:Instant, horizon:u32,
     level:Arc<Level>, solver:Snapshot, worker:Worker, params:Physics, beam:usize, running:bool,
     speed:usize, zoom:f32, follow:bool, camera:f32, cam_y:f32, show_dead:bool,
     source:String, path:String, message:String, name:String, full:Vec<Point>,
@@ -14,9 +15,10 @@ impl App {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         let level=Arc::new(Level::demo());let params=Physics::default();
         let (worker,solver)=Worker::new(level.clone(),params,256);
-        Self{level,solver,worker,params,beam:256,running:false,speed:32,zoom:1.,follow:true,camera:0.,cam_y:0.,show_dead:true,source:String::new(),path:String::new(),message:String::new(),name:"Built-in demo".into(),full:vec![],replaying:false,replay_tick:0.,last:Instant::now(),rate_at:Instant::now(),rate_checked:0,rate:0.}
+        Self{feed:None,predictor:None,observation:None,forecast:None,submitted:None,live_at:Instant::now(),horizon:240,level,solver,worker,params,beam:256,running:false,speed:32,zoom:1.,follow:true,camera:0.,cam_y:0.,show_dead:true,source:String::new(),path:String::new(),message:String::new(),name:"Built-in demo".into(),full:vec![],replaying:false,replay_tick:0.,last:Instant::now(),rate_at:Instant::now(),rate_checked:0,rate:0.}
     }
     fn reset(&mut self) {
+        self.feed=None;self.predictor=None;self.observation=None;self.forecast=None;self.submitted=None;
         (self.worker,self.solver)=Worker::new(self.level.clone(),self.params,self.beam);self.running=false;self.full.clear();self.replaying=false;self.replay_tick=0.;self.camera=0.;self.cam_y=0.;self.rate_checked=0;self.rate=0.;self.rate_at=Instant::now();self.message.clear();
     }
     fn load(&mut self,text:&str,name:&str) {
@@ -45,6 +47,25 @@ impl App {
             Err(e)=>{self.running=false;self.message=e;}
         }
     }
+    fn toggle_live(&mut self) {
+        if self.feed.is_some(){self.feed=None;self.predictor=None;self.observation=None;self.forecast=None;self.submitted=None;return;}
+        self.reset();
+        match Feed::bind(){Ok(feed)=>{self.feed=Some(feed);self.predictor=Some(Predictor::new(self.level.clone()));self.message="Listening for local AGD1 telemetry on UDP 39771".into();},Err(e)=>self.message=e.to_string()}
+    }
+    fn update_live(&mut self) {
+        if let Some(o)=self.feed.as_mut().and_then(Feed::poll){
+            if self.observation.is_some_and(|(old,_)|old.session!=o.session){self.forecast=None;self.submitted=None;}
+            self.observation=Some((o,Instant::now()));
+        }
+        let Some(p)=&self.predictor else{return;};
+        if let Some(f)=p.poll(){self.forecast=Some(f);}
+        // Rate-limit re-anchors to 10 Hz; render at independent UI cadence.
+        if let Some((o,received))=self.observation {
+            if received.elapsed()<Duration::from_millis(500)&&self.live_at.elapsed()>=Duration::from_millis(100)&&self.submitted!=Some((o.session,o.tick)){
+                p.submit(o,self.params,self.horizon,self.beam);self.submitted=Some((o.session,o.tick));self.live_at=Instant::now();
+            }
+        }
+    }
     fn export(&mut self) {
         if self.full.is_empty() {return;}
         let mut csv=String::from("tick,time_seconds,x,y,jump_pressed\n");
@@ -62,19 +83,29 @@ impl eframe::App for App {
         let dropped=ctx.input(|i|i.raw.dropped_files.clone());
         for f in dropped {if let Some(path)=f.path {self.load_path(&path);} else if let Some(bytes)=f.bytes {match std::str::from_utf8(&bytes) {Ok(t)=>self.load(t,&f.name),Err(e)=>self.message=e.to_string()}}}
         self.poll_worker();
+        self.update_live();
         if self.running && !self.worker.pending() {self.request(self.speed);}
         if self.rate_at.elapsed()>=Duration::from_millis(500) {
             self.rate=self.solver.checked.saturating_sub(self.rate_checked) as f64/self.rate_at.elapsed().as_secs_f64();self.rate_checked=self.solver.checked;self.rate_at=Instant::now();
         }
         if self.replaying {self.replay_tick=(self.replay_tick+dt*HZ as f32).min(self.full.len().saturating_sub(1) as f32);if self.replay_tick>=self.full.len().saturating_sub(1) as f32 {self.replaying=false;}}
         egui::TopBottomPanel::top("top").show(ctx,|ui| {
-            ui.horizontal(|ui|{ui.heading("GDLVL / TRACE LAB");ui.label("v0.2  ·  background parallel search");ui.separator();ui.label(&self.name);});
+            ui.horizontal(|ui|{ui.heading("GDLVL / TRACE LAB");ui.label("v0.3  ·  live forecast");ui.separator();ui.label(&self.name);});
         });
         egui::SidePanel::left("controls").resizable(true).default_width(290.).show(ctx,|ui|{
             egui::ScrollArea::vertical().show(ui,|ui|{
+                ui.heading("Live Forecast (experimental)");
+                if ui.button(if self.feed.is_some(){"Stop live feed"}else{"Listen on localhost :39771"}).clicked(){self.toggle_live();}
+                ui.add(egui::Slider::new(&mut self.horizon,60..=1200).text("lookahead ticks"));
+                if let Some((o,at))=self.observation {
+                    ui.label(format!("Observed tick {} | x {:.1} | age {} ms",o.tick,o.body.p.x,at.elapsed().as_millis()));
+                    if at.elapsed()>=Duration::from_millis(500){ui.colored_label(Color32::YELLOW,"Telemetry stale");}
+                    if let Some(f)=&self.forecast{ui.label(format!("Forecast from {}: +{} ticks | {} ms | {}",f.anchor.tick,f.snapshot.tick-f.anchor.tick,f.elapsed.as_millis(),if f.complete{"batch done"}else{"searching"}));}
+                } else if self.feed.is_some(){ui.label("Awaiting AGD1 packets (Cube only)");}
+                ui.separator();
                 ui.heading("Solver");
                 ui.horizontal(|ui|{
-                    let can=self.solver.status==Status::Searching;
+                    let can=self.feed.is_none() && self.solver.status==Status::Searching;
                     if ui.add_enabled(can,egui::Button::new(if self.running{"Pause"}else{"Run"})).clicked(){self.running=!self.running;}
                     if ui.add_enabled(can && !self.running && !self.worker.pending(),egui::Button::new("Step")).clicked(){self.request(1);}
                     if ui.button("Reset").clicked(){self.reset();}
@@ -134,7 +165,7 @@ impl eframe::App for App {
             if response.dragged(){let delta=ctx.input(|i|i.pointer.delta());self.follow=false;self.camera-=delta.x/self.zoom;self.cam_y+=delta.y/self.zoom;}
             if response.hovered(){let scroll=ctx.input(|i|i.smooth_scroll_delta.y);if scroll!=0.{self.zoom=(self.zoom*(scroll*0.002).exp()).clamp(0.001,4.);}}
             let shown=self.full.get(self.replay_tick as usize).copied();
-            if self.follow {let x=if self.replaying {shown.map(|p|p.x).unwrap_or(self.solver.x())}else{self.solver.x()};self.camera=(x-rect.width()*0.37/self.zoom).max(-35.);}
+            if self.follow {let x=if let Some((o,_))=self.observation {o.body.p.x}else if self.replaying {shown.map(|p|p.x).unwrap_or(self.solver.x())}else{self.solver.x()};self.camera=(x-rect.width()*0.37/self.zoom).max(-35.);}
             let z=self.zoom;let ground=rect.bottom()-rect.height()*0.25+self.cam_y*z;
             let project=|p:Point|Pos2::new(rect.left()+(p.x-self.camera)*z,ground-p.y*z);
             let left=self.camera;let right=left+rect.width()/z;
@@ -159,12 +190,19 @@ impl eframe::App for App {
             let stride=(self.solver.frontier.len()/32).max(1);
             for c in self.solver.frontier.iter().step_by(stride).take(32){draw(c.trail.iter().map(|&p|project(p)).collect(),Stroke::new(1.,Color32::from_rgba_unmultiplied(68,181,255,90)));painter.circle_filled(project(c.body.p),1.8,Color32::LIGHT_BLUE);}
             if !self.full.is_empty(){let lo=self.full.partition_point(|p|p.x<left-10.);let hi=self.full.partition_point(|p|p.x<=right+10.);draw(self.full[lo.saturating_sub(1)..(hi+1).min(self.full.len())].iter().map(|&p|project(p)).collect(),Stroke::new(2.5,Color32::from_rgb(87,240,161)));if let Some(jumps)=&self.solver.solution{for &j in jumps {if let Some(p)=self.full.get(j as usize){if p.x>=left&&p.x<=right{painter.circle_filled(project(*p),3.5,Color32::GOLD);}}}}}
-            let player=if self.replaying || !self.full.is_empty(){shown}else{self.solver.frontier.first().map(|c|c.body.p)};
+            if let Some(f)=&self.forecast {
+                let fresh=self.observation.is_some_and(|(o,at)|o.session==f.anchor.session&&o.tick.saturating_sub(f.anchor.tick)<=60&&at.elapsed()<Duration::from_millis(500));
+                for c in &f.snapshot.frontier {
+                    draw(c.trail.iter().map(|&p|project(p)).collect(),Stroke::new(1.5,if fresh{Color32::from_rgba_unmultiplied(90,240,240,150)}else{Color32::from_rgba_unmultiplied(150,150,150,70)}));
+                }
+                if self.show_dead {for t in &f.snapshot.dead {draw(t.iter().map(|&p|project(p)).collect(),Stroke::new(1.,Color32::from_rgba_unmultiplied(255,77,91,55)));}}
+            }
+            let player=if let Some((o,_))=self.observation{Some(o.body.p)}else if self.replaying || !self.full.is_empty(){shown}else{self.solver.frontier.first().map(|c|c.body.p)};
             if let Some(p)=player{let r=Rect::from_center_size(project(p),Vec2::splat(self.solver.physics.half*2.*z));painter.rect_filled(r,2.,Color32::from_rgb(77,204,220));painter.rect_stroke(r,2.,Stroke::new(1.,Color32::WHITE),StrokeKind::Inside);}
             let fx=project(Point{x:self.level.finish,y:0.}).x;painter.line_segment([Pos2::new(fx,rect.top()),Pos2::new(fx,rect.bottom())],Stroke::new(2.,Color32::LIGHT_GREEN));
             painter.text(rect.left_top()+Vec2::new(12.,10.),egui::Align2::LEFT_TOP,"BLUE candidate   RED collision   GREEN verified model route   GOLD jump",egui::FontId::monospace(12.),Color32::LIGHT_GRAY);
         });
-        if self.running || self.replaying || self.worker.pending() {ctx.request_repaint_after(Duration::from_millis(8));}
+        if self.running || self.replaying || self.worker.pending() || self.feed.is_some() {ctx.request_repaint_after(Duration::from_millis(8));}
     }
 }
 fn main()->eframe::Result<()> {
