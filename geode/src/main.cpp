@@ -1,4 +1,4 @@
-// Native in-process Geode mod. Practice only; all game access on the game thread.
+// Native in-process Geode mod. Normal and practice; all game access on the game thread.
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -46,7 +46,7 @@ struct Session {
 } session;
 bool active(GJBaseGameLayer* l){
     auto* pl=PlayLayer::get();
-    if(!pl||static_cast<GJBaseGameLayer*>(pl)!=l||!pl->m_isPracticeMode||!Mod::get()->getSettingValue<bool>("enabled"))return false;
+    if(!pl||static_cast<GJBaseGameLayer*>(pl)!=l||!Mod::get()->getSettingValue<bool>("enabled"))return false;
     auto* p=l->m_player1;
     return p&&!p->m_isDead&&!p->m_isLocked&&!p->m_isUpsideDown&&!l->m_gameState.m_isDualMode&&p->m_vehicleSize>.9f&&
         !p->m_isShip&&!p->m_isBall&&!p->m_isBird&&!p->m_isDart&&!p->m_isRobot&&!p->m_isSpider&&!p->m_isSwing;
@@ -123,7 +123,7 @@ void render(GJBaseGameLayer* l){
     auto* node=static_cast<CCDrawNode*>(parent->getChildByTag(traceTag));if(node)node->clear();
     auto* pl=PlayLayer::get();if(!pl)return;
     auto* label=static_cast<CCLabelBMFont*>(pl->getChildByTag(hudTag));
-    if(!Mod::get()->getSettingValue<bool>("enabled")||!pl->m_isPracticeMode){if(label)label->setVisible(false);return;}
+    if(!Mod::get()->getSettingValue<bool>("enabled")){if(label)label->setVisible(false);return;}
     if(!label){
         label=CCLabelBMFont::create("AutoGDBot","bigFont.fnt");label->setScale(.28f);label->setAnchorPoint({0,1});
         auto size=CCDirector::sharedDirector()->getWinSize();label->setPosition({8,size.height-8});pl->addChild(label,1000,hudTag);
@@ -132,7 +132,7 @@ void render(GJBaseGameLayer* l){
     if(!active(l)){label->setString("AutoGDBot | unsupported mode");return;}
     if(!session.forecast||session.forecast->session!=session.id||session.tick-session.forecast->anchor>72){label->setString("AutoGDBot | calculating...");return;}
     const auto& f=session.plan?*session.plan:*session.forecast;char text[200];
-    std::snprintf(text,sizeof(text),"AGD v0.7 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?"TAS PRACTICE":"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
+    std::snprintf(text,sizeof(text),"AGD v0.7.1 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
     label->setString(text);
     if(!node){node=CCDrawNode::create();parent->addChild(node,1000,traceTag);}
     for(size_t j=0;j<std::min<size_t>(1,f.paths.size());++j){

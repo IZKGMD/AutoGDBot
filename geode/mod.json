@@ -5,22 +5,23 @@
   },
   "id": "izkgmd.autogdbot-bridge",
   "name": "AutoGDBot Native",
-  "version": "v0.7.0",
+  "version": "v0.7.1",
   "developer": "IZKGMD",
-  "description": "Native in-game practice-mode C++ solver and predictive traces.",
+  "description": "Native in-game C++ solver and predictive traces in normal and practice modes.",
   "links": {
     "source": "https://github.com/IZKGMD/AutoGDBot"
   },
   "settings": {
     "enabled": {
       "type": "bool",
-      "name": "Show practice-mode predictions",
+      "name": "Show trajectory predictions",
       "default": true
     },
     "autoplay": {
       "type": "bool",
-      "name": "Auto-jump (practice TAS, experimental)",
-      "default": false
+      "name": "Auto-jump (experimental TAS)",
+      "default": false,
+      "description": "Enables experimental automated input in normal and practice modes. Automated runs are TAS, not legitimate completions; normal mode may record game progress."
     },
     "diagnostics": {
       "type": "bool",
