@@ -1,0 +1,14 @@
+name: Rust checks
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --all-targets
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gdlvl-solver-windows
+          path: target/release/gdlvl-solver.exe
