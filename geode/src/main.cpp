@@ -70,16 +70,16 @@ agd::World collect(GJBaseGameLayer* l,float x,float dx){
     }
     return w;
 }
-void release(GJBaseGameLayer* l){
+void releaseBotButton(GJBaseGameLayer* l){
     if(session.held){session.held=false;l->handleButton(false,1,true);}
 }
 void sample(GJBaseGameLayer* l,float dt){
-    if(!active(l)){release(l);if(session.previous)session.reset();return;}
+    if(!active(l)){releaseBotButton(l);if(session.previous)session.reset();return;}
     auto* p=l->m_player1;float x=p->getPositionX(),y=p->getPositionY();
-    if(!std::isfinite(x)||!std::isfinite(y)){release(l);session.reset();return;}
+    if(!std::isfinite(x)||!std::isfinite(y)){releaseBotButton(l);session.reset();return;}
     if(session.previous){
         float delta=x-session.lastX;
-        if(delta<-.01f||delta>10.f){release(l);session.reset();}
+        if(delta<-.01f||delta>10.f){releaseBotButton(l);session.reset();}
         else if(delta>.001f)session.dx=delta;
     }
     session.observed={{x,y},p->m_isOnGround?0.f:(session.previous?y-session.lastY:0.f),p->m_isOnGround};
@@ -98,7 +98,7 @@ void sample(GJBaseGameLayer* l,float dt){
     if(action==agd::Action::Diverged){++session.divergences;session.plan.reset();}
     const bool jump=drive&&action==agd::Action::Jump&&p->m_isOnGround;
     // One-tick pulse, always release on next tick. No action without an aligned plan.
-    if(session.held)release(l);
+    if(session.held)releaseBotButton(l);
     if(jump){l->handleButton(true,1,true);session.held=true;++session.jumps;}
     if(session.tick%12==0){
         auto world=collect(l,x,session.dx);session.partial=world.partial;
@@ -107,7 +107,7 @@ void sample(GJBaseGameLayer* l,float dt){
     }
     if(Mod::get()->getSettingValue<bool>("diagnostics")&&session.tick<72000){
         if(!session.telemetry.is_open()){
-            session.telemetry.open(Mod::get()->getSaveDir()/"stereo-trace.csv",std::ios::trunc);
+            session.telemetry.open(std::filesystem::temp_directory_path()/"autogdbot-stereo-trace.csv",std::ios::trunc);
             if(session.telemetry)session.telemetry<<"session,tick,dt,x,y,raw_vy,delta_y,ground,jump,decision,divergences\n";
         }
         if(session.telemetry){
@@ -132,7 +132,7 @@ void render(GJBaseGameLayer* l){
     if(!active(l)){label->setString("AutoGDBot | unsupported mode");return;}
     if(!session.forecast||session.forecast->session!=session.id||session.tick-session.forecast->anchor>72){label->setString("AutoGDBot | calculating...");return;}
     const auto& f=session.plan?*session.plan:*session.forecast;char text[200];
-    std::snprintf(text,sizeof(text),"AGD v0.7.1 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
+    std::snprintf(text,sizeof(text),"AGD v0.7.2 | %s | +%u ticks | jumps %u | drift %u",Mod::get()->getSettingValue<bool>("autoplay")?(pl->m_isPracticeMode?"TAS PRACTICE":"TAS NORMAL"):"TRACE",f.anchor+f.depth>session.tick?f.anchor+f.depth-session.tick:0,session.jumps,session.divergences);
     label->setString(text);
     if(!node){node=CCDrawNode::create();parent->addChild(node,1000,traceTag);}
     for(size_t j=0;j<std::min<size_t>(1,f.paths.size());++j){
@@ -155,8 +155,8 @@ class $modify(AGDPlayLayer,PlayLayer){
         if(!PlayLayer::init(level,dontCreateObjects))return false;
         session.reset();return true;
     }
-    void resetLevel(){release(this);session.reset();PlayLayer::resetLevel();}
-    void onExit(){release(this);session.close();PlayLayer::onExit();}
+    void resetLevel(){releaseBotButton(this);session.reset();PlayLayer::resetLevel();}
+    void onExit(){releaseBotButton(this);session.close();PlayLayer::onExit();}
 };
 class $modify(AGDGameLayer,GJBaseGameLayer){
     void processCommands(float dt,bool half,bool last){

@@ -5,7 +5,7 @@
   },
   "id": "izkgmd.autogdbot-bridge",
   "name": "AutoGDBot Native",
-  "version": "v0.7.1",
+  "version": "v0.7.2",
   "developer": "IZKGMD",
   "description": "Native in-game C++ solver and predictive traces in normal and practice modes.",
   "links": {
