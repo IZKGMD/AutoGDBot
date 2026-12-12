@@ -1,4 +1,4 @@
-name: GPU Solver 0.3.4 Windows
+name: GPU Solver 0.3.5 Windows
 on:
   push:
     branches: [gpu-solver-0.3.3]
@@ -12,8 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify and unpack source
         run: |
-          echo 'ac0ba1431809e6cf279aa97d891ca515619465b7e3f698ca1bfa819e4db6fa73  GpuSolver-0.3.4-source.zip' | sha256sum -c -
-          unzip -q GpuSolver-0.3.4-source.zip
+          echo '6a6c37d7508d4da516ef6ea626193b9bce6e6e999f1c705f5d78cd73575484ca  GpuSolver-0.3.5-source.zip' | sha256sum -c -
+          unzip -q GpuSolver-0.3.5-source.zip
       - run: cmake -S GpuSolver -B build-tests -DGD_GPU_BUILD_MOD=OFF -DCMAKE_BUILD_TYPE=Debug '-DCMAKE_CXX_FLAGS=-Dnear= -Dfar='
       - run: cmake --build build-tests --parallel
       - run: ctest --test-dir build-tests --output-on-failure
@@ -24,8 +24,8 @@ jobs:
       - name: Verify and unpack source
         shell: pwsh
         run: |
-          if ((Get-FileHash GpuSolver-0.3.4-source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ac0ba1431809e6cf279aa97d891ca515619465b7e3f698ca1bfa819e4db6fa73') { throw 'Source hash mismatch' }
-          Expand-Archive GpuSolver-0.3.4-source.zip -DestinationPath .
+          if ((Get-FileHash GpuSolver-0.3.5-source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6a6c37d7508d4da516ef6ea626193b9bce6e6e999f1c705f5d78cd73575484ca') { throw 'Source hash mismatch' }
+          Expand-Archive GpuSolver-0.3.5-source.zip -DestinationPath .
       - run: cmake -S GpuSolver -B build-warp -DGD_GPU_BUILD_MOD=OFF -DGD_GPU_TEST_D3D11=ON
       - run: cmake --build build-warp --config Release --target BallShaderTest --parallel
       - run: ctest --test-dir build-warp -C Release -R BallShaderTest --output-on-failure
@@ -37,8 +37,8 @@ jobs:
       - name: Verify and unpack source
         shell: pwsh
         run: |
-          if ((Get-FileHash GpuSolver-0.3.4-source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'ac0ba1431809e6cf279aa97d891ca515619465b7e3f698ca1bfa819e4db6fa73') { throw 'Source hash mismatch' }
-          Expand-Archive GpuSolver-0.3.4-source.zip -DestinationPath .
+          if ((Get-FileHash GpuSolver-0.3.5-source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '6a6c37d7508d4da516ef6ea626193b9bce6e6e999f1c705f5d78cd73575484ca') { throw 'Source hash mismatch' }
+          Expand-Archive GpuSolver-0.3.5-source.zip -DestinationPath .
       - uses: geode-sdk/build-geode-mod@main
         id: geode
         with:
@@ -53,12 +53,12 @@ jobs:
           $packages = @(Get-ChildItem output -Filter '*.geode' -File)
           if ($packages.Count -ne 1) { throw "Expected one Geode package, got $($packages.Count)" }
           $env:GEODE_PACKAGE = $packages[0].FullName
-          python -c "import os,zipfile,json; z=zipfile.ZipFile(os.environ['GEODE_PACKAGE']); assert z.testzip() is None; m=json.loads(z.read('mod.json')); assert m['id']=='izkgmd.gpusolver' and m['version'].lstrip('v')=='0.3.4'; assert any(n.endswith('.dll') for n in z.namelist()); print(m['id'],m['version'])"
+          python -c "import os,zipfile,json; z=zipfile.ZipFile(os.environ['GEODE_PACKAGE']); assert z.testzip() is None; m=json.loads(z.read('mod.json')); assert m['id']=='izkgmd.gpusolver' and m['version'].lstrip('v')=='0.3.5'; assert any(n.endswith('.dll') for n in z.namelist()); print(m['id'],m['version'])"
           if ($LASTEXITCODE -ne 0) { throw 'Package validation failed' }
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item $packages[0].FullName dist/izkgmd.gpusolver-v0.3.4.geode
+          Copy-Item $packages[0].FullName dist/izkgmd.gpusolver-v0.3.5.geode
       - uses: actions/upload-artifact@v4
         with:
-          name: GpuSolver-0.3.4-Passive-Windows
-          path: dist/izkgmd.gpusolver-v0.3.4.geode
+          name: GpuSolver-0.3.5-Hitboxes-Windows
+          path: dist/izkgmd.gpusolver-v0.3.5.geode
           if-no-files-found: error
