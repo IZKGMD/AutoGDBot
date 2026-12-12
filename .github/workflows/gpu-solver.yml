@@ -1,0 +1,52 @@
+name: GPU Solver 0.3.3 Windows
+on:
+  push:
+    branches: [gpu-solver-0.3.3]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and unpack source
+        run: |
+          echo 'b27a6b7f0f24638b0966e6a138570e55c59fd426565c86baa7df7d04b2e8805a  GpuSolver-0.3.3-source.zip' | sha256sum -c -
+          unzip -q GpuSolver-0.3.3-source.zip
+      - run: cmake -S GpuSolver -B build-tests -DGD_GPU_BUILD_MOD=OFF -DCMAKE_BUILD_TYPE=Debug
+      - run: cmake --build build-tests --parallel
+      - run: ctest --test-dir build-tests --output-on-failure
+  win64:
+    needs: tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and unpack source
+        shell: pwsh
+        run: |
+          if ((Get-FileHash GpuSolver-0.3.3-source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'b27a6b7f0f24638b0966e6a138570e55c59fd426565c86baa7df7d04b2e8805a') { throw 'Source hash mismatch' }
+          Expand-Archive GpuSolver-0.3.3-source.zip -DestinationPath .
+      - uses: geode-sdk/build-geode-mod@main
+        id: geode
+        with:
+          path: GpuSolver
+          target: Win64
+          sdk: given
+          bindings-ref: d14587bf6c08b9114b5605ec6a3c42cc16b02de6
+          configure-args: -DBUILD_TESTING=OFF
+      - name: Verify and name package
+        shell: pwsh
+        run: |
+          $packages = @(Get-ChildItem output -Filter '*.geode' -File)
+          if ($packages.Count -ne 1) { throw "Expected one Geode package, got $($packages.Count)" }
+          $env:GEODE_PACKAGE = $packages[0].FullName
+          python -c "import os,zipfile,json; z=zipfile.ZipFile(os.environ['GEODE_PACKAGE']); assert z.testzip() is None; m=json.loads(z.read('mod.json')); assert m['id']=='izkgmd.gpusolver' and m['version'].lstrip('v')=='0.3.3'; assert any(n.endswith('.dll') for n in z.namelist()); print(m['id'],m['version'])"
+          if ($LASTEXITCODE -ne 0) { throw 'Package validation failed' }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $packages[0].FullName dist/izkgmd.gpusolver-v0.3.3.geode
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GpuSolver-0.3.3-Windows
+          path: dist/izkgmd.gpusolver-v0.3.3.geode
+          if-no-files-found: error
