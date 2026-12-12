@@ -12,11 +12,23 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify and unpack source
         run: |
-          echo 'd7150c22447186ff77879b922bd04777cbeb6bc95014629ddb73c969c3df7e19  GpuSolver-0.3.3-source.zip' | sha256sum -c -
+          echo '116e64a75831ef5e90d8ee57925dc5b1f9584f54de22fd3fdbb5bb60f0a98f33  GpuSolver-0.3.3-source.zip' | sha256sum -c -
           unzip -q GpuSolver-0.3.3-source.zip
       - run: cmake -S GpuSolver -B build-tests -DGD_GPU_BUILD_MOD=OFF -DCMAKE_BUILD_TYPE=Debug '-DCMAKE_CXX_FLAGS=-Dnear= -Dfar='
       - run: cmake --build build-tests --parallel
       - run: ctest --test-dir build-tests --output-on-failure
+  shader-regression:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and unpack source
+        shell: pwsh
+        run: |
+          if ((Get-FileHash GpuSolver-0.3.3-source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '116e64a75831ef5e90d8ee57925dc5b1f9584f54de22fd3fdbb5bb60f0a98f33') { throw 'Source hash mismatch' }
+          Expand-Archive GpuSolver-0.3.3-source.zip -DestinationPath .
+      - run: cmake -S GpuSolver -B build-warp -DGD_GPU_BUILD_MOD=OFF -DGD_GPU_TEST_D3D11=ON
+      - run: cmake --build build-warp --config Release --target BallShaderTest --parallel
+      - run: ctest --test-dir build-warp -C Release -R BallShaderTest --output-on-failure
   win64:
     needs: tests
     runs-on: windows-latest
@@ -25,7 +37,7 @@ jobs:
       - name: Verify and unpack source
         shell: pwsh
         run: |
-          if ((Get-FileHash GpuSolver-0.3.3-source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'd7150c22447186ff77879b922bd04777cbeb6bc95014629ddb73c969c3df7e19') { throw 'Source hash mismatch' }
+          if ((Get-FileHash GpuSolver-0.3.3-source.zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '116e64a75831ef5e90d8ee57925dc5b1f9584f54de22fd3fdbb5bb60f0a98f33') { throw 'Source hash mismatch' }
           Expand-Archive GpuSolver-0.3.3-source.zip -DestinationPath .
       - uses: geode-sdk/build-geode-mod@main
         id: geode
@@ -47,6 +59,6 @@ jobs:
           Copy-Item $packages[0].FullName dist/izkgmd.gpusolver-v0.3.3.geode
       - uses: actions/upload-artifact@v4
         with:
-          name: GpuSolver-0.3.3-BallFix-Windows
+          name: GpuSolver-0.3.3-BallHold-Windows
           path: dist/izkgmd.gpusolver-v0.3.3.geode
           if-no-files-found: error
